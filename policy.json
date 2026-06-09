@@ -2,7 +2,6 @@
   "$comment": "ONW2 driver policy. Held by the driver, pinned by tree-hash at P0; never on the agent-writable surface. B2: real S/M/L tracks (tracks.forced=null); thresholds get calibrated from B3 trial data.",
   "schema": 1,
   "project": {
-    "$comment": "DEFAULT baseline for 0-1-workflow OUTPUT projects (they all share the NestJS src/backend scaffold): validates the product compiles via `tsc --noEmit` (exit 0 = green, emits no artifacts); re-run at every P4 checkpoint and at P5/P6. Why NOT `npm test` here: on a 0-1 output, `npm test` runs the generator's pipeline-lint, which checks the SDD pipeline's gitignored agent prompts (.claude/agents/*.md) — absent on every handoff, so `npm test` is red-by-design (false T1 baseline). IF YOU LATER MOUNT THIS ON A GENERIC / NON-0-1 PROJECT: change project.test back to { \"argv\": [\"npm\", \"test\"], \"timeout_ms\": 180000 } (or that repo's own real product test command).",
     "test": { "argv": ["node", "src/backend/node_modules/typescript/bin/tsc", "-p", "src/backend/tsconfig.json", "--noEmit", "--incremental", "false"], "timeout_ms": 180000 }
   },
   "quotas": {
