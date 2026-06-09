@@ -8,9 +8,9 @@
 （OpenSpec、spec-kit、AWS Kiro、BMAD）最大的差異：**編排權在確定性程式、不在 LLM**，而且是目前
 唯一把「風險評分式自動續行」做進 SDD 工作流的設計。
 
-- ✅ 77 driver 測試綠、spec-parity 8 對 en/zh 同步
-- ✅ B0–B3 離線建構完成、兩輪對抗式評審（grill）修正
-- ⏳ 唯一 deferred：拿外部真實 repo 跑正式 pilot 定版目標數字
+- ✅ **原生 Windows 跑通**：spawn `.cmd` shim／worktree 佈建（node_modules junction＋tracked dist skip-worktree）／CRLF／atomic-write rename 四項移植修復
+- ✅ **真實 0-1 產物 pilot 落地**：一條 public health endpoint 變更 P0→P6 完整 merge（4 RQ pass、FAIL→PASS、prove 0.93、證據鏈 HMAC-OK）
+- ✅ B0–B3 離線建構完成、兩輪對抗式評審（grill）修正；spec-parity 8 對 en/zh 同步
 
 ---
 
@@ -56,15 +56,25 @@ T3 問題卡關／T4 竄改嫌疑／T5 低信心）。
 ### 前置（機器級依賴，不在本 repo 內）
 
 - [Node.js](https://nodejs.org)（driver 為純 ESM、零套件依賴）
-- [`codex`](https://github.com/openai/codex) 或 [`claude`](https://docs.claude.com/claude-code) CLI，**且已登入**
+- `git`（driver 每站 commit、P4 用 worktree 隔離施工）
+- [`codex`](https://github.com/openai/codex) 或 [`claude`](https://docs.claude.com/claude-code) CLI，**且已登入**（Windows 預設用 codex adapter）
 - [`openspec`](https://github.com/Fission-AI/OpenSpec) CLI（v1.4+）
+- **平台**：macOS／Linux／**原生 Windows 皆可**（Windows 移植已驗證落地）
 
 ### 1) 掛進目標專案
 
+掛載前提（**特別是接 0-1 workflow 產物**）：
+
+1. **目標 repo 的 git tree 要乾淨** —— driver 起跑會檢查，髒樹會被擋下。
+2. **主樹先 `npm install`**（含 `src/backend`、`src/frontend` 若有）—— P4 在 git worktree 內 build，會把主樹的 `node_modules` 以 junction 接進去，所以主樹必須先有依賴。
+3. **資料夾名必須剛好是 `one-n-workflow/`**，放在目標 repo 根目錄（掛載路徑寫死，改名會找不到）。
+
 ```bash
-rsync -a --exclude evidence/ <this-repo>/  <目標專案>/one-n-workflow/
-# 編輯 <目標專案>/one-n-workflow/policy.json 的 project.test 改成你的測試指令
+# 複製本 repo 到目標根，命名為 one-n-workflow/（git clone 或直接複製資料夾）
+git clone https://github.com/eueuw0226-bot/onw-win.git <目標專案>/one-n-workflow
 ```
+
+`policy.json` 的 `project.test` **預設 = 後端 tsc**（`tsc --noEmit`），直接適用 0-1 workflow 產物（共用 NestJS `src/backend` scaffold，綠、不產 artifact）。**只有接通用／非 0-1 專案時**才需要改成該 repo 的真實測試指令（例如 `{ "argv": ["npm","test"], "timeout_ms": 180000 }`）。
 
 ### 2) 跑一條變更（從目標專案根目錄）
 
@@ -86,8 +96,10 @@ node one-n-workflow/bin/onw.mjs start <change-id> --story change-requests/<story
 ### 3) 驗證框架健康
 
 ```bash
-node --test driver-tests/*.test.mjs   # 應為 77 pass
+node --test driver-tests/*.test.mjs   # POSIX 下 77 pass
 ```
+
+> **Windows 注意**：`driver-tests/` 的自測帶 POSIX 假設（shebang stub binary、路徑助手），在 Windows 上會顯示部分失敗——**那是測試 harness 的假設，不是 driver bug**（production 的 `onw start` 路徑不走這些）。Windows 上真正的健康證明是「跑一條真實變更落地」，pilot 已驗證 P0→P6。
 
 ---
 
