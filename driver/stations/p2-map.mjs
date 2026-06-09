@@ -27,7 +27,7 @@ export async function run(ctx, state) {
   const files = [
     { label: "artifacts/system-spec.json", content: JSON.stringify(systemSpec, null, 2) },
   ];
-  for (const optional of ["specs/spec-index.md", "pipeline-config.json"]) {
+  for (const optional of ["specs/onw-baseline/spec-index.md", "pipeline-config.json"]) {
     const content = readTextOr(join(ctx.repoRoot, optional), "");
     if (content) files.push({ label: optional, content });
   }

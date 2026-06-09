@@ -28,7 +28,7 @@ export async function run(ctx, state) {
 
   const probes = {
     story_file: existsSync(join(ctx.repoRoot, state.story_path)),
-    specs_index: existsSync(join(ctx.repoRoot, "specs", "spec-index.md")),
+    specs_index: existsSync(join(ctx.repoRoot, "specs", "onw-baseline", "spec-index.md")),
     openspec_workspace: isDir(join(ctx.repoRoot, "openspec")),
     git_clean_checked_at_start: true,
   };
@@ -146,7 +146,7 @@ export async function run(ctx, state) {
       `baseline frozen green (run ${baseline.run_id})`,
     ],
     open_items: [],
-    risk_flags: probes.specs_index ? [] : ["no specs/spec-index.md — brownfield baseline thin"],
+    risk_flags: probes.specs_index ? [] : ["no specs/onw-baseline/spec-index.md — brownfield baseline thin"],
     metrics: { baseline_duration_ms: baseline.duration_ms },
   });
 

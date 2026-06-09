@@ -199,7 +199,7 @@ async function runMerged(ctx, state) {
 
 function storyFiles(ctx, state) {
   const files = [fileEntry(ctx.repoRoot, state.story_path)];
-  for (const optional of ["specs/spec-index.md", "specs/spec-freeze/freeze-scope-latest.json"]) {
+  for (const optional of ["specs/onw-baseline/spec-index.md", "specs/onw-baseline/freeze-scope-latest.json"]) {
     const content = readTextOr(join(ctx.repoRoot, optional), "");
     if (content) files.push({ label: optional, content });
   }

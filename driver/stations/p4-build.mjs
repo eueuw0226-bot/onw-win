@@ -17,6 +17,7 @@ import { recordRun, tail } from "../recorder.mjs";
 import { readJson, writeJson, atomicWriteFile, ensureDir } from "../util.mjs";
 import {
   createWorktree,
+  provisionWorktree,
   uncommittedFiles,
   diffGuard,
   diffVsBase,
@@ -38,6 +39,13 @@ export async function run(ctx, state) {
   const wt = createWorktree(ctx.repoRoot, ctx.changeId);
   state.worktree = { path: wt.path, branch: wt.branch, base_sha: wt.base_sha };
   saveState(ctx, state);
+
+  // Share the toolchain in and hide tracked build-output churn (B3 pilot fix).
+  // Runs on the fresh worktree AND on every resume — both idempotent.
+  provisionWorktree(ctx.repoRoot, wt.path, {
+    nodeModules: ctx.policy.worktree_provision?.node_modules ?? [],
+    buildOutputGlobs: ctx.policy.worktree_provision?.build_output_globs ?? [],
+  });
 
   const tasksPath = join(wt.path, "openspec", "changes", ctx.changeId, "tasks.md");
   const test = ctx.policy.project.test;
@@ -508,7 +516,7 @@ function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
       return m && m[1] === task.id ? l.replace("- [ ]", "- [x]") : l;
     })
     .join("\n");
-  writeFileSync(tasksPath, updated);
+  atomicWriteFile(tasksPath, updated); // tmp+rename+retry: robust to a transient Windows lock on the checked-out tasks.md
 
   const sha = commitAll(wt.path, `onw(p4): ${task.id} ${task.tag} — run ${cp.run_id}`);
 

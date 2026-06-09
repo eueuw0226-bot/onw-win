@@ -10,6 +10,7 @@ import {
   readdirSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -55,12 +56,39 @@ export function ensureDir(path) {
   return path;
 }
 
+// Synchronous backoff — the driver's state machine runs synchronously, so we
+// cannot yield to an async timer between rename attempts.
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 // Atomic write: tmp file + rename, so a kill -9 never leaves a torn file.
+// The rename is retried with backoff: on Windows a virus scanner, the Search
+// indexer, or a just-finished `git` process can hold the destination for a few
+// ms, surfacing as a transient EPERM/EACCES/EBUSY (POSIX rename-replace never
+// hits this). saveState rewrites run-state.json on every transition, so one
+// unlucky scan would otherwise crash the whole run. (B3 pilot fix)
 export function atomicWriteFile(path, content) {
   ensureDir(dirname(path));
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
   writeFileSync(tmp, content);
-  renameSync(tmp, path);
+  let lastErr;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      renameSync(tmp, path);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (err.code !== "EPERM" && err.code !== "EACCES" && err.code !== "EBUSY") break;
+      sleepSync(20 + attempt * 10); // 20ms → ~210ms, ~2.3s total worst case
+    }
+  }
+  try {
+    unlinkSync(tmp);
+  } catch {
+    // don't mask the original rename failure
+  }
+  throw lastErr;
 }
 
 export function writeJson(path, value) {

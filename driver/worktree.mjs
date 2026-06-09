@@ -7,7 +7,7 @@
 // Abandon = drop the worktree; the main tree stays untouched (atomic rollback).
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "./util.mjs";
 
@@ -62,12 +62,86 @@ export function createWorktree(repoRoot, changeId, baseRef = "HEAD") {
     return { path, branch, base_sha: baseSha, reused: true };
   }
   const baseSha = git(repoRoot, "rev-parse", baseRef).trim();
-  git(repoRoot, "worktree", "add", "-b", branch, path, baseSha);
+  // -c core.autocrlf=false: check files out verbatim (LF, matching the blobs) so
+  // the worktree never carries CRLF. autocrlf=true (the Windows default) rewrites
+  // line endings on checkout, which silently breaks line-anchored parsers
+  // downstream (tasks.md -> parseTasks yielded 0 tasks -> P4 skipped the build)
+  // and dirties tracked text files. (B3 pilot fix)
+  git(repoRoot, "-c", "core.autocrlf=false", "worktree", "add", "-b", branch, path, baseSha);
   return { path, branch, base_sha: baseSha, reused: false };
 }
 
-export function removeWorktree(repoRoot, changeId, { deleteBranch = false } = {}) {
+// P4 worktree provisioning (B3 pilot fix). `git worktree add` checks out only
+// TRACKED files, which leaves a real build two problems:
+//   (A) node_modules is gitignored ⇒ absent in the worktree ⇒ the policy test
+//       (tsc/jest) fails MODULE_NOT_FOUND and the builder flails trying to
+//       self-provision (npm install, build-script edits). We junction the main
+//       tree's node_modules in: a read-only toolchain share — instant, no copy,
+//       no admin (a Windows junction; a directory symlink on POSIX).
+//   (B) committed build output — the 0-1 scaffold tracks src/backend/dist — is
+//       regenerated (byte-identical but for EOL) the moment the builder runs a
+//       real build, churning hundreds of tracked files that then match
+//       risk_protected_paths (dist/**/dto, dist/**/auth) ⇒ a FALSE protected-path
+//       T2, and would pollute the landed diff via finishTask's `git add -A`. We
+//       mark those tracked paths --skip-worktree so the regeneration is invisible
+//       to status / diff / add. Idempotent — safe to re-run on resume.
+export function provisionWorktree(repoRoot, wtPath, { nodeModules = [], buildOutputGlobs = [] } = {}) {
+  for (const rel of nodeModules) {
+    const target = join(repoRoot, rel);
+    const link = join(wtPath, rel);
+    if (existsSync(target) && !existsSync(link)) {
+      try {
+        symlinkSync(target, link, "junction");
+      } catch {
+        // best-effort: a missing toolchain surfaces as a checkpoint red, not a crash
+      }
+    }
+  }
+  for (const spec of buildOutputGlobs) {
+    let listed = "";
+    try {
+      listed = git(wtPath, "ls-files", "-z", "--", spec);
+    } catch {
+      continue;
+    }
+    const files = listed.split("\0").filter(Boolean);
+    for (let i = 0; i < files.length; i += 400) {
+      try {
+        git(wtPath, "update-index", "--skip-worktree", "--", ...files.slice(i, i + 400));
+      } catch {
+        // best-effort
+      }
+    }
+  }
+}
+
+// Remove a provisioned reparse point (node_modules junction) WITHOUT following
+// it. A recursive delete that descends into a Windows junction would wipe the
+// MAIN tree's node_modules (the junction target); unlinking the link first makes
+// the subsequent `git worktree remove` touch only worktree-local files. Never
+// touches a real directory — only a symlink/junction.
+function unlinkReparsePoint(link) {
+  let st;
+  try {
+    st = lstatSync(link);
+  } catch {
+    return; // absent
+  }
+  if (!st.isSymbolicLink()) return; // a real directory — leave it alone
+  try {
+    unlinkSync(link);
+  } catch {
+    try {
+      rmdirSync(link);
+    } catch {
+      // best-effort; git worktree remove will report if it truly cannot proceed
+    }
+  }
+}
+
+export function removeWorktree(repoRoot, changeId, { deleteBranch = false, nodeModules = [] } = {}) {
   const path = worktreePath(repoRoot, changeId);
+  for (const rel of nodeModules) unlinkReparsePoint(join(path, rel));
   try {
     git(repoRoot, "worktree", "remove", "--force", path);
   } catch {

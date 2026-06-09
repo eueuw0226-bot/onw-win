@@ -65,6 +65,11 @@
     "specs/**",
     "design/**"
   ],
+  "worktree_provision": {
+    "$comment": "B3 pilot fix. `git worktree add` checks out only TRACKED files, so a real build is missing its toolchain and is hostile to tracked build output. node_modules: paths (relative to repo root) the driver junctions in from the main tree after worktree creation — a read-only toolchain share so tsc/jest run without npm install (instant, no copy, no admin; removed before `git worktree remove` so the junction is never followed into the main tree). build_output_globs: git pathspecs whose tracked files are set --skip-worktree, so a builder rebuild of committed output (this 0-1 scaffold tracks src/backend/dist) does not show up as a FALSE protected-path hit or pollute the landed diff. The trade-off: tracked dist is NOT re-committed per change — it goes stale and must be rebuilt by the normal build/deploy step (correct: per-change dist churn does not belong in the SDD source diff). Empty lists or absent key => no-op (generic non-0-1 targets, where node_modules is usually untracked anyway).",
+    "node_modules": ["node_modules", "src/backend/node_modules", "src/frontend/node_modules"],
+    "build_output_globs": ["src/backend/dist", "src/frontend/dist"]
+  },
   "p3_allow_globs": [
     "openspec/**"
   ],
