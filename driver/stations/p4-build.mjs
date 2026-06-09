@@ -1,0 +1,643 @@
+// P4 Build — LLM window(s) inside the git worktree (blueprint §3/§6.3).
+//
+// Checkpoint protocol (the trust core):
+// - The builder's own test runs are its development loop — never evidence.
+// - After every task the DRIVER runs the policy test command in the worktree
+//   via the recorder: green ⇒ verdict + checkbox (driver-owned, K10); red ⇒
+//   failure tail fed back into the SAME session (errors stay in context),
+//   counting toward T1 quotas (3 consecutive / 10 total).
+// - [test] tasks are expected to go red first — that red run is the FAIL half
+//   of the FAIL→PASS invariant; the first green afterwards closes the pair.
+// - diff guard after every window: protected paths ⇒ T4 (tamper), outside
+//   allowlist ⇒ revert + red feedback. Gates/recorder run from the MAIN tree.
+
+import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { recordRun, tail } from "../recorder.mjs";
+import { readJson, writeJson, atomicWriteFile, ensureDir } from "../util.mjs";
+import {
+  createWorktree,
+  uncommittedFiles,
+  diffGuard,
+  diffVsBase,
+  commitAll,
+  git,
+  matchGlob,
+} from "../worktree.mjs";
+import { decideTrack } from "../risk.mjs";
+import { saveState } from "../context.mjs";
+import { renderApprovalBrief } from "../render.mjs";
+import { projectSpecAndImpact } from "../project.mjs";
+import { getAdapter } from "../adapters/index.mjs";
+import { loadBrief, buildPrompt } from "../manifest.mjs";
+import { validate } from "../validate.mjs";
+import { parseTasks } from "../tasks.mjs";
+import { appendVerdict, appendWindowEvent, assertPinFresh, pauseRun, tamperPause, writeDigest, writeTrustArtifact } from "./common.mjs";
+
+export async function run(ctx, state) {
+  const wt = createWorktree(ctx.repoRoot, ctx.changeId);
+  state.worktree = { path: wt.path, branch: wt.branch, base_sha: wt.base_sha };
+  saveState(ctx, state);
+
+  const tasksPath = join(wt.path, "openspec", "changes", ctx.changeId, "tasks.md");
+  const test = ctx.policy.project.test;
+  const quotas = ctx.policy.quotas;
+
+  // ---- main loop over tasks --------------------------------------------
+  for (;;) {
+    const tasks = parseTasks(readFileSync(tasksPath, "utf8"));
+    const next = tasks.find((t) => !t.done);
+    if (!next) break;
+
+    const winLabel = `p4-${next.id}-r${state.build.total_red}`;
+    const result = await buildWindow(ctx, state, wt, next, tasks, winLabel);
+    if (result.paused) return result;
+    if (result.blockedFeedback) {
+      // "blocked" is not a red: it burns no checkpoint quota (B1, B0 backlog
+      // #3) — it gets one nudge, then escalates to T3 inside buildWindow.
+      state.build.last_feedback = result.blockedFeedback;
+      saveState(ctx, state);
+      continue;
+    }
+    if (result.redFeedback) {
+      const quota = bumpRed(ctx, state, result.redFeedback);
+      if (quota.paused) return quota;
+      continue;
+    }
+
+    // claim (builder assertion — pending driver verdict)
+    ctx.ledger.append("claim", {
+      station: "p4",
+      kind: "task_done",
+      task_id: next.id,
+      by: "builder",
+      session_id: state.build.session_id,
+      summary: (result.report?.summary ?? "").slice(0, 300),
+    });
+
+    // checkpoint — driver-run, from the main tree, inside the worktree
+    const cp = recordRun(ctx.ledger, ctx.evidenceDir, {
+      station: "p4",
+      label: `checkpoint-${next.id}`,
+      argv: test.argv,
+      cwd: wt.path,
+      timeoutMs: test.timeout_ms,
+    });
+    console.log(`[onw]   checkpoint ${next.id} [${next.tag}]: ${cp.ok ? "green" : "red"} (run ${cp.run_id})`);
+
+    if (next.tag === "test" && !cp.ok) {
+      // expected red: the FAIL half of FAIL→PASS
+      appendVerdict(ctx.ledger, {
+        station: "p4",
+        subject_kind: "task",
+        subject_id: next.id,
+        verdict: "expected_fail",
+        run_ids: [cp.run_id],
+        note: "test-first task: red checkpoint is the FAIL leg",
+      });
+      state.build.pending_reds.push({ run_id: cp.run_id, task_id: next.id });
+      state.build.consecutive_red = 0;
+      finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: false });
+      continue;
+    }
+
+    if (!cp.ok) {
+      appendVerdict(ctx.ledger, {
+        station: "p4",
+        subject_kind: "task",
+        subject_id: next.id,
+        verdict: "fail",
+        run_ids: [cp.run_id],
+      });
+      const quota = bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code}):\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
+      if (quota.paused) return quota;
+      continue;
+    }
+
+    // green checkpoint
+    appendVerdict(ctx.ledger, {
+      station: "p4",
+      subject_kind: "task",
+      subject_id: next.id,
+      verdict: "pass",
+      run_ids: [cp.run_id],
+      note: next.tag === "test" ? "test task green on arrival — weak-test flag" : "",
+    });
+    if (next.tag === "test") state.build.risk_flags = [...(state.build.risk_flags ?? []), `${next.id}: test task was green on arrival`];
+    state.build.consecutive_red = 0;
+
+    // close FAIL→PASS pairs
+    if (state.build.pending_reds.length) {
+      const rqLedger = readJson(ctx.paths.rqLedger);
+      for (const red of state.build.pending_reds) {
+        for (const row of rqLedger.rows) {
+          if (row.plan.task_ids.includes(red.task_id)) {
+            row.implemented.fail_to_pass.push({ red_run_id: red.run_id, green_run_id: cp.run_id });
+          }
+        }
+      }
+      writeTrustArtifact(ctx, "p4", "rq-ledger", ctx.paths.rqLedger, rqLedger);
+      state.build.pending_reds = [];
+    }
+
+    finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: true });
+  }
+
+  // ---- fix loop (P5 bounce notes or final-suite reds) --------------------
+  if (state.build.fix_notes.length) {
+    const fixed = await fixLoop(ctx, state, wt);
+    if (fixed.paused) return fixed;
+  }
+
+  // ---- final full suite in the worktree ---------------------------------
+  for (;;) {
+    const fin = recordRun(ctx.ledger, ctx.evidenceDir, {
+      station: "p4",
+      label: "p4-final-fullsuite",
+      argv: test.argv,
+      cwd: wt.path,
+      timeoutMs: test.timeout_ms,
+    });
+    if (fin.ok) {
+      appendVerdict(ctx.ledger, {
+        station: "p4",
+        subject_kind: "station",
+        subject_id: "p4-final",
+        verdict: "pass",
+        run_ids: [fin.run_id],
+      });
+      break;
+    }
+    appendVerdict(ctx.ledger, {
+      station: "p4",
+      subject_kind: "station",
+      subject_id: "p4-final",
+      verdict: "fail",
+      run_ids: [fin.run_id],
+    });
+    const quota = bumpRed(ctx, state, `final full suite RED (run ${fin.run_id}):\n${tail(fin.stdout + "\n" + fin.stderr, 30)}`);
+    if (quota.paused) return quota;
+    state.build.fix_notes.push(`final full suite red: ${tail(fin.stdout + "\n" + fin.stderr, 25)}`);
+    const fixed = await fixLoop(ctx, state, wt);
+    if (fixed.paused) return fixed;
+  }
+
+  // ---- risk re-judgement on the ACTUAL diff (only upgrades) --------------
+  const diff = diffVsBase(wt.path, wt.base_sha);
+  const impactMap = readJson(ctx.paths.impactMap);
+  // B3 D2: feed self-fix churn into the post-build judge — a change that needed
+  // many checkpoint reds or a prove→build bounce is riskier than a clean pass of
+  // equal size, so it is likelier to upgrade into L's human gate before landing.
+  const risk = decideTrack({
+    impactMap,
+    policy: ctx.policy,
+    currentTrack: state.track,
+    actualDiff: diff,
+    processFacts: { build_reds: state.build.total_red, prove_bounces: state.build.bounces },
+  });
+  writeTrustArtifact(ctx, "p4", "risk", ctx.paths.risk, risk);
+  ctx.ledger.append("risk", { station: "p4", inputs: risk.inputs, score: risk.score, computed_track: risk.computed_track });
+  if (risk.track !== state.track) {
+    ctx.ledger.append("track", { track: risk.track, forced: false, stage: "p4-actual-diff" });
+    const wasL = risk.track === "L" && state.track !== "L";
+    state.track = risk.track;
+    if (wasL) {
+      ensureDir(ctx.paths.reportsDir);
+      const reason = "actual diff upgraded the track into L after the plan gate — human approval required";
+      atomicWriteFile(ctx.paths.approvalBrief, renderApprovalBrief(ctx, state, { reason, diff }));
+      return pauseRun(ctx, state, {
+        trigger: "T2",
+        kind: "track-upgrade-l",
+        reason,
+        details: [`diff: ${diff.files.length} files, +${diff.insertions} −${diff.deletions}`, `brief: ${ctx.paths.approvalBrief}`],
+        data: { approval_brief: ctx.paths.approvalBrief },
+        options: [
+          { id: "approve", label: "approve continuing to P5" },
+          { id: "abort", label: "abort the run" },
+        ],
+      });
+    }
+  }
+
+  writeDigest(ctx, "p4", {
+    station: "p4",
+    change_id: ctx.changeId,
+    status: "ok",
+    decisions: [`all tasks green; diff ${diff.files.length} files +${diff.insertions} −${diff.deletions}`],
+    open_items: [],
+    risk_flags: state.build.risk_flags ?? [],
+    metrics: {
+      total_red: state.build.total_red,
+      diff_files: diff.files.length,
+      diff_lines: diff.insertions + diff.deletions,
+    },
+  });
+
+  return { advance: true };
+}
+
+// --- helpers ---------------------------------------------------------------
+
+function recitation(tasks, current) {
+  const lines = tasks.map((t) => `- [${t.done ? "x" : " "}] ${t.id} [${t.tag}] ${t.text}${current && t.id === current.id ? "   ← CURRENT" : ""}`);
+  return lines.join("\n");
+}
+
+async function buildWindow(ctx, state, wt, task, tasks, label) {
+  const directive = [
+    `Current task: ${task.id} [${task.tag}] ${task.text}`,
+    "Implement ONLY this task. Do not start later tasks.",
+    "Do not commit; the driver commits. Never touch openspec/, one-n-workflow/, AGENTS.md, or tasks.md.",
+    "Your own test runs are your development loop only — the driver re-runs everything as evidence.",
+    'End with ONLY this JSON object (no prose, no fences): {"task_id":"' + task.id + '","status":"done"|"blocked","summary":"...","files_touched":["..."],"blocked_reason":null|"..."}',
+  ].join("\n");
+
+  // human answers from T3 decisions the builder has not seen yet (B1:
+  // blocked-escalation answers flow back into the build session)
+  const unconsumed = (state.answers ?? []).slice(state.build.answers_consumed ?? 0);
+  const answersBlock = unconsumed.length
+    ? `<human-answers>\n${unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n")}\n</human-answers>\n\n`
+    : "";
+  if (unconsumed.length) state.build.answers_consumed = (state.answers ?? []).length;
+
+  let prompt;
+  let resumeId = state.build.session_id;
+
+  // B2 (配給): retire a session that has accumulated past its input budget —
+  // the next window starts fresh, and the tasks-recitation IS the handoff
+  // digest (K10), so nothing that matters is lost. B0 measured P4's
+  // session-resume re-reading 49.3M tokens; context rot is a quality problem
+  // (研究§4), not just a bill.
+  if (resumeId) {
+    const sessBudget = ctx.policy.windows?.budgets?.p4_session_input_tokens ?? null;
+    if (sessBudget !== null) {
+      const spent = ctx.ledger
+        .byType("window")
+        .filter((e) => e.payload.session_id === resumeId)
+        .reduce((a, e) => a + (e.payload.input_tokens ?? 0), 0);
+      if (spent > sessBudget) {
+        ctx.ledger.append("claim", {
+          station: "p4",
+          kind: "session_reset",
+          by: "driver",
+          session_id: resumeId,
+          input_tokens: spent,
+          budget: sessBudget,
+        });
+        state.build.session_id = null;
+        resumeId = null;
+      }
+    }
+  }
+
+  if (!resumeId) {
+    prompt = buildPrompt({
+      brief: loadBrief(ctx.briefsDir, "build"),
+      files: [
+        // B3 D1: lean projection (spec ⋈ impact), not the raw full JSON (§7
+        // digest handoff). The full artifacts stay on disk under
+        // one-n-workflow/evidence/<id>/artifacts/ if a field is needed.
+        {
+          label: "spec-impact-digest.md",
+          content: projectSpecAndImpact(readJson(ctx.paths.systemSpec), readJson(ctx.paths.impactMap)),
+        },
+      ],
+      sections: [
+        ...(unconsumed.length
+          ? [{ name: "human-answers", content: unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n") }]
+          : []),
+        { name: "tasks-recitation", content: recitation(tasks, task) },
+      ],
+      directive,
+    });
+  } else {
+    const fb = state.build.last_feedback ? `<checkpoint-feedback>\n${state.build.last_feedback}\n</checkpoint-feedback>\n\n` : "";
+    prompt = `${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
+  }
+  state.build.last_feedback = null;
+  // D7: the injected allow-list — a fresh session is rationed the spec⋈impact
+  // digest; a resumed session carries only recitation/feedback (no files).
+  const manifest = resumeId ? [] : ["spec-impact-digest.md"];
+
+  // No --output-schema on build windows: schema-constrained finals fight
+  // tool-use commentary in long codex sessions (measured live: builder
+  // self-reported "blocked by response format constraint"). The report is
+  // validated in-code instead, with red feedback on violation.
+  const schemaPath = join(ctx.schemasDir, "build-report.schema.json");
+  assertPinFresh(ctx); // B2 (grill #2): per-spawn, not per-boundary
+  const { spawnWindow } = getAdapter(ctx.policy);
+  let res = await spawnWindow({
+    prompt,
+    cwd: wt.path,
+    sandbox: "workspace-write",
+    outputSchemaPath: null,
+    resumeSessionId: resumeId,
+    model: ctx.policy.windows?.model ?? null,
+    timeoutMs: ctx.policy.windows?.timeout_ms ?? 1_800_000,
+    logPath: join(ctx.paths.windowsDir, `${label}.log`),
+  });
+  // Stale/expired session: fall back to a fresh one with full context.
+  if (!res.ok && resumeId) {
+    appendWindowEvent(ctx, { station: "p4", label, res, schemaOk: false, promptLines: prompt.split("\n").length, manifest });
+    state.build.session_id = null;
+    saveState(ctx, state);
+    return { redFeedback: `builder window failed to resume session (exit ${res.exitCode}); will restart with fresh session` };
+  }
+  if (res.sessionId) state.build.session_id = res.sessionId;
+  saveState(ctx, state);
+
+  // exactly ONE window event per spawn, before any branching — window-level
+  // outcomes must never be invisible in the chain (B1, B0 backlog #1)
+  const report = res.ok ? res.lastJson : null;
+  const problems = report ? validate(report, readJson(schemaPath)) : ["no JSON final message"];
+  const blocked = res.ok && !problems.length && report.status === "blocked";
+  appendWindowEvent(ctx, { station: "p4", label, res, schemaOk: res.ok && problems.length === 0, blocked, promptLines: prompt.split("\n").length, manifest });
+
+  // diff guard BEFORE acting on the report — even a crashed window gets its
+  // tree inspected
+  const files = uncommittedFiles(wt.path);
+  const guard = diffGuard(files, {
+    protectedGlobs: ctx.policy.protected_globs,
+    allowGlobs: ctx.policy.worktree_allow_globs,
+  });
+  if (guard.tamper.length) {
+    return tamperPause(ctx, state, "builder window touched protected paths in the worktree", guard.tamper);
+  }
+  if (guard.outside.length) {
+    for (const p of guard.outside) {
+      try {
+        git(wt.path, "checkout", "--", p);
+      } catch {
+        try {
+          git(wt.path, "clean", "-f", "--", p);
+        } catch {
+          // surfaced via feedback below
+        }
+      }
+    }
+    return { redFeedback: `you wrote outside the allowlist: ${guard.outside.join(", ")} (reverted). Allowed: ${ctx.policy.worktree_allow_globs.join(", ")}` };
+  }
+
+  // B2 (grill #1): risk-protected paths stop the run THE MOMENT they appear
+  // in the tree (blueprint §5 T2 即停) — not at the P4-end re-judgement.
+  const protectedStop = protectedPathPause(ctx, state, files);
+  if (protectedStop) return protectedStop;
+
+  if (!res.ok) {
+    return { redFeedback: `builder window crashed (exit ${res.exitCode}${res.timedOut ? ", timeout" : ""})` };
+  }
+
+  if (problems.length) {
+    return { redFeedback: `your final message failed the build-report schema: ${problems.join("; ")} — reply next time with valid JSON` };
+  }
+  if (blocked) {
+    // distinct path (B1, B0 backlog #3): blocked ≠ red. One nudge without
+    // burning checkpoint quota, then T3 — a blocker is a question for a
+    // human, not a failure to retry away.
+    state.build.blocked_count = (state.build.blocked_count ?? 0) + 1;
+    saveState(ctx, state);
+    const quota = ctx.policy.quotas?.blocked_t3 ?? 2;
+    if (state.build.blocked_count >= quota) {
+      return pauseRun(ctx, state, {
+        trigger: "T3",
+        kind: "blocked-question",
+        reason: `builder reported blocked ${state.build.blocked_count}× on ${task.id} — this needs a human answer, not retries`,
+        details: [`${task.id} [${task.tag}] ${task.text}`, `blocked_reason: ${report.blocked_reason ?? "(none given)"}`],
+        data: {
+          questions: [
+            {
+              id: `BLK-${task.id}`,
+              question: report.blocked_reason ?? `builder is blocked on ${task.id} without a stated reason — what should it do?`,
+            },
+          ],
+        },
+        options: [
+          { id: "answer", label: "answer the blocker (the builder continues with your answer)" },
+          { id: "abort", label: "abort the run" },
+        ],
+      });
+    }
+    return {
+      blockedFeedback: `you reported blocked: ${report.blocked_reason ?? "(no reason)"} — attempt the smallest workable step instead, or state precisely what is missing (next blocked report escalates to a human)`,
+    };
+  }
+  state.build.blocked_count = 0;
+
+  if (files.length === 0 && task.tag !== "chore") {
+    return { redFeedback: "you claimed done but made no changes in the worktree — implement the task" };
+  }
+  // B3 pilot-2: a [chore] that legitimately changes nothing is a no-op, not a
+  // failure. Without this branch the only exits for an empty task were red
+  // (zero files) or blocked→T3 — the trap the live pilot hit on a spurious
+  // "run npm test" verification chore (the plan brief now forbids those, but a
+  // model may still emit one). It still gets a green checkpoint and per-task
+  // commit, so its done-ness stays backed by a run_id; impl/test/spec tasks
+  // still must produce changes. Trust is unweakened: an under-implemented RQ
+  // has no FAIL→PASS evidence and fails the M/L hard gate regardless.
+  if (task.tag === "test" && !files.some((f) => f.path.startsWith("tests/"))) {
+    return { redFeedback: "this is a [test] task but no files under tests/ changed — write the tests" };
+  }
+
+  return { report };
+}
+
+// B2 (grill #1): immediate T2 on risk-protected paths (blueprint §5: 即停).
+// Fires for any hit the human has not already approved at THIS gate — except
+// on the L track for paths the approved plan predicted (the standing P3 gate
+// already covered those; re-pausing would be ceremony, not safety).
+// `onw decide` approve ⇒ paths remembered + track upgraded to L immediately.
+function protectedPathPause(ctx, state, files) {
+  const globs = ctx.policy.risk_protected_paths ?? [];
+  if (!globs.length) return null;
+  const hits = [...new Set(
+    files.map((f) => (typeof f === "string" ? f : f.path)).filter((p) => globs.some((g) => matchGlob(p, g))),
+  )];
+  if (!hits.length) return null;
+  const approved = new Set(state.build.approved_protected_paths ?? []);
+  const predicted = new Set();
+  if (state.track === "L") {
+    const impactMap = readJson(ctx.paths.impactMap);
+    for (const e of impactMap.entries ?? []) {
+      for (const f of e.files ?? []) predicted.add(f.path);
+      for (const t of e.tests ?? []) predicted.add(t.path);
+    }
+  }
+  const surprise = hits.filter((p) => !approved.has(p) && !(state.track === "L" && predicted.has(p)));
+  if (!surprise.length) return null;
+  return pauseRun(ctx, state, {
+    trigger: "T2",
+    kind: "protected-path",
+    reason: "risk-protected path(s) appeared in the worktree — immediate stop before any checkpoint runs",
+    details: surprise,
+    data: { paths: surprise },
+    options: [
+      { id: "approve", label: "approve these protected-path changes (run continues; track becomes L)" },
+      { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
+    ],
+  });
+}
+
+function bumpRed(ctx, state, feedback) {
+  state.build.consecutive_red += 1;
+  state.build.total_red += 1;
+  state.build.last_feedback = feedback;
+  saveState(ctx, state);
+  const q = ctx.policy.quotas;
+  if (state.build.consecutive_red >= q.checkpoint_consecutive_red || state.build.total_red >= q.checkpoint_total_red) {
+    return pauseRun(ctx, state, {
+      trigger: "T1",
+      kind: "checkpoint-quota",
+      reason: `checkpoint quota exhausted (consecutive ${state.build.consecutive_red}/${q.checkpoint_consecutive_red}, total ${state.build.total_red}/${q.checkpoint_total_red})`,
+      details: feedback.split("\n").slice(0, 25),
+      options: [
+        { id: "retry", label: "reset the consecutive counter and let the builder continue" },
+        { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
+      ],
+    });
+  }
+  return { paused: false };
+}
+
+function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
+  // driver-owned checkbox (K10): progress is driven by the green checkpoint
+  const md = readFileSync(tasksPath, "utf8");
+  const updated = md
+    .split("\n")
+    .map((l) => {
+      const m = l.match(/^- \[ \] (T\d+(?:\.\d+)?) /);
+      return m && m[1] === task.id ? l.replace("- [ ]", "- [x]") : l;
+    })
+    .join("\n");
+  writeFileSync(tasksPath, updated);
+
+  const sha = commitAll(wt.path, `onw(p4): ${task.id} ${task.tag} — run ${cp.run_id}`);
+
+  // attribute checkpoint + files to the RQs that planned this task
+  const rqLedger = readJson(ctx.paths.rqLedger);
+  let committedFiles = [];
+  if (sha) {
+    committedFiles = git(wt.path, "show", "--name-only", "--format=", sha)
+      .split("\n")
+      .filter((p) => p.trim() && !p.startsWith("openspec/"));
+  }
+  for (const row of rqLedger.rows) {
+    if (row.plan.task_ids.includes(task.id)) {
+      row.implemented.checkpoint_run_ids.push(cp.run_id);
+      if (greenFiles) {
+        row.implemented.files = [...new Set([...row.implemented.files, ...committedFiles])];
+      }
+    }
+  }
+  writeTrustArtifact(ctx, "p4", "rq-ledger", ctx.paths.rqLedger, rqLedger);
+  saveState(ctx, state);
+}
+
+async function fixLoop(ctx, state, wt) {
+  const test = ctx.policy.project.test;
+  while (state.build.fix_notes.length) {
+    if (state.build.bounces > (ctx.policy.quotas.bounce_max ?? 2)) {
+      return pauseRun(ctx, state, {
+        trigger: "T1",
+        kind: "bounce-quota",
+        reason: `bounce quota exhausted (${state.build.bounces})`,
+        options: [
+          { id: "retry", label: "allow one more fix round" },
+          { id: "abort", label: "abort the run" },
+        ],
+      });
+    }
+    const notes = state.build.fix_notes.splice(0);
+    const n = (state.build.fix_round = (state.build.fix_round ?? 0) + 1);
+    const label = `p4-fix-${n}`;
+    const directive = [
+      "Fix the verified failures below. Smallest correct change; no scope expansion.",
+      "Do not commit; never touch openspec/, one-n-workflow/, AGENTS.md.",
+      "Reply with the build-report JSON (task_id: \"T-FIX\").",
+    ].join("\n");
+    const prompt = state.build.session_id
+      ? `<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
+      : buildPrompt({
+          brief: loadBrief(ctx.briefsDir, "build"),
+          files: [{ label: "artifacts/system-spec.json", content: readFileSync(ctx.paths.systemSpec, "utf8") }],
+          sections: [{ name: "verified-failures", content: notes.join("\n---\n") }],
+          directive,
+        });
+    assertPinFresh(ctx); // B2 (grill #2): per-spawn, not per-boundary
+    const { spawnWindow } = getAdapter(ctx.policy);
+    const res = await spawnWindow({
+      prompt,
+      cwd: wt.path,
+      sandbox: "workspace-write",
+      outputSchemaPath: null, // same rationale as buildWindow: in-code validation only
+      resumeSessionId: state.build.session_id,
+      model: ctx.policy.windows?.model ?? null,
+      timeoutMs: ctx.policy.windows?.timeout_ms ?? 1_800_000,
+      logPath: join(ctx.paths.windowsDir, `${label}.log`),
+    });
+    if (res.sessionId) state.build.session_id = res.sessionId;
+    saveState(ctx, state);
+    appendWindowEvent(ctx, { station: "p4", label, res, schemaOk: Boolean(res.lastJson), promptLines: prompt.split("\n").length });
+
+    const files = uncommittedFiles(wt.path);
+    const guard = diffGuard(files, {
+      protectedGlobs: ctx.policy.protected_globs,
+      allowGlobs: ctx.policy.worktree_allow_globs,
+    });
+    if (guard.tamper.length) {
+      return tamperPause(ctx, state, "fix window touched protected paths", guard.tamper);
+    }
+    for (const p of guard.outside) {
+      try {
+        git(wt.path, "checkout", "--", p);
+      } catch {
+        try {
+          git(wt.path, "clean", "-f", "--", p);
+        } catch {
+          // best-effort revert
+        }
+      }
+    }
+    const protectedStop = protectedPathPause(ctx, state, files);
+    if (protectedStop) return protectedStop;
+
+    ctx.ledger.append("claim", {
+      station: "p4",
+      kind: "fix_done",
+      task_id: `T-FIX-${n}`,
+      by: "builder",
+      session_id: state.build.session_id,
+      summary: (res.lastJson?.summary ?? "").slice(0, 300),
+    });
+    const cp = recordRun(ctx.ledger, ctx.evidenceDir, {
+      station: "p4",
+      label: `checkpoint-fix-${n}`,
+      argv: test.argv,
+      cwd: wt.path,
+      timeoutMs: test.timeout_ms,
+    });
+    if (cp.ok) {
+      appendVerdict(ctx.ledger, {
+        station: "p4",
+        subject_kind: "task",
+        subject_id: `T-FIX-${n}`,
+        verdict: "pass",
+        run_ids: [cp.run_id],
+      });
+      state.build.consecutive_red = 0;
+      commitAll(wt.path, `onw(p4): fix round ${n} green — run ${cp.run_id}`);
+      saveState(ctx, state);
+      return { paused: false };
+    }
+    appendVerdict(ctx.ledger, {
+      station: "p4",
+      subject_kind: "task",
+      subject_id: `T-FIX-${n}`,
+      verdict: "fail",
+      run_ids: [cp.run_id],
+    });
+    const quota = bumpRed(ctx, state, `fix checkpoint RED (run ${cp.run_id}):\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
+    if (quota.paused) return quota;
+    state.build.fix_notes.push(`still red after fix round ${n}: ${tail(cp.stdout + "\n" + cp.stderr, 20)}`);
+  }
+  return { paused: false };
+}

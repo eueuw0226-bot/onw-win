@@ -1,0 +1,126 @@
+# ONW2 — one-n-workflow 2.0
+
+> **一個確定性 driver，帶著最多五個短命 LLM 窗口，把一條 brownfield 變更從 user story
+> 推進到 archive；預設不問人，只在五種觸發下暫停；每一句「通過」都有 driver 親手跑出的
+> 執行記錄背書。**
+
+一套全自動化的 brownfield **SDD（Spec-Driven Development）** 工作流。與其他主流框架
+（OpenSpec、spec-kit、AWS Kiro、BMAD）最大的差異：**編排權在確定性程式、不在 LLM**，而且是目前
+唯一把「風險評分式自動續行」做進 SDD 工作流的設計。
+
+- ✅ 77 driver 測試綠、spec-parity 8 對 en/zh 同步
+- ✅ B0–B3 離線建構完成、兩輪對抗式評審（grill）修正
+- ⏳ 唯一 deferred：拿外部真實 repo 跑正式 pilot 定版目標數字
+
+---
+
+## 核心設計（三句話）
+
+1. **自報不可信，只信重跑** —— agent 報 complete 後 30–40% 規格其實沒實作；任何「通過」必須對應
+   一筆 driver（非 agent）跑出的執行記錄，**無 run_id 即 FAIL**。
+2. **確定性歸 driver，判斷力歸 LLM** —— 排程、重試、風險裁決、帳本全是程式（100% 必然執行）；
+   LLM 只做規格化、影響推理、寫碼、語意評審。
+3. **風險定軌，只升不降** —— 每條變更依機器事實評為 S/M/L 軌，決定儀式與人工介入；軌道只升不降。
+
+## 七站流程
+
+```
+人 ──story──▶ onw start
+   P0 接地 → P1 立規 → P2 測繪 → P3 立案 → P4 施工 → P5 求證 → P6 收檔 → landed
+  (純driver)  (LLM窗)  (LLM窗+探勘) (LLM窗)  (LLM窗,worktree) (LLM盲驗) (純driver)
+```
+
+| 站 | 做什麼 | 關鍵保證 |
+| --- | --- | --- |
+| P0 接地 | 跑基線測試、釘住框架 tree-hash | 紅基線 → 暫停 |
+| P1 立規 | story → 結構化需求（每條含原文引句） | 引句須為 story 子字串 |
+| P2 測繪 | 追溯影響、**風險定軌** | 每個檔案路徑核驗存在（反幻覺） |
+| P3 立案 | 產 OpenSpec change package | 大軌唯一人工核准點 |
+| P4 施工 | git worktree 內逐任務實作 | **driver 每任務親跑測試取證** |
+| P5 求證 | 盲驗窗（不含 builder 敘事） | 全套件重跑＋逐需求 FAIL→PASS |
+| P6 收檔 | 合併、主樹終跑、歸檔、封帳本 | 合併 diff 必須等於求證的 diff |
+
+**人工介入**：S/M 軌 **0 次**、L 軌 **1 次**（P3 後核准）＋五種觸發式暫停（T1 修不動／T2 大軌或保護路徑／
+T3 問題卡關／T4 竄改嫌疑／T5 低信心）。
+
+## 信任架構
+
+- **單鏈帳本**：每筆事件帶前筆 SHA-256＋HMAC（鑰匙在倉外），改任一筆即廢後全鏈。
+- **施工隔離**：P4 在 git worktree 內，gate 程式永遠從主樹載入；diff 由 driver 親算。
+- **人工決策唯一入口**：`onw decide`（必須真人 TTY），agent 工具面碰不到帳本。
+
+---
+
+## 快速上手
+
+### 前置（機器級依賴，不在本 repo 內）
+
+- [Node.js](https://nodejs.org)（driver 為純 ESM、零套件依賴）
+- [`codex`](https://github.com/openai/codex) 或 [`claude`](https://docs.claude.com/claude-code) CLI，**且已登入**
+- [`openspec`](https://github.com/Fission-AI/OpenSpec) CLI（v1.4+）
+
+### 1) 掛進目標專案
+
+```bash
+rsync -a --exclude evidence/ <this-repo>/  <目標專案>/one-n-workflow/
+# 編輯 <目標專案>/one-n-workflow/policy.json 的 project.test 改成你的測試指令
+```
+
+### 2) 跑一條變更（從目標專案根目錄）
+
+```bash
+cd <目標專案>
+node one-n-workflow/bin/onw.mjs start <change-id> --story change-requests/<story>.md
+# 小/中變更：全自動落地
+# 大軌：P3 後暫停 → onw decide <id>（核准）→ onw resume <id>
+```
+
+| 指令 | 用途 |
+| --- | --- |
+| `onw start <id> --story <file>` | 起跑（hands-off） |
+| `onw status [<id>]` | ≤100 行恢復索引 |
+| `onw decide <id>` | 真人 TTY 決策（核准/答問） |
+| `onw resume <id>` | 暫停/崩潰後續跑 |
+| `onw audit <id>` | 離線重跑完整 gate 電池 |
+
+### 3) 驗證框架健康
+
+```bash
+node --test driver-tests/*.test.mjs   # 應為 77 pass
+```
+
+---
+
+## 目錄結構
+
+| 路徑 | 內容 |
+| --- | --- |
+| `bin/` | CLI 入口（`onw.mjs`） |
+| `driver/` | 狀態機、recorder、ledger、risk、gates、adapters |
+| `schemas/` | 各工件 JSON schema |
+| `runtime/` | 5 站 brief ＋ 3 探勘卡 |
+| `policy.json` | 門檻／權重／保護路徑／測試指令 |
+| `driver-tests/` | 77 個測試 |
+| `specs/v2/` | 正式規格 v2（en 單源＋zh 鏡像） |
+| `docs/` | 設計藍圖、runbook、研究摘要等 |
+
+## 文件
+
+- **設計藍圖**：[`docs/onw2-blueprint.zh-TW.md`](docs/onw2-blueprint.zh-TW.md)
+- **操作 runbook**：[`docs/onw2-pilot-runbook.zh-TW.md`](docs/onw2-pilot-runbook.zh-TW.md)
+- **研究依據**：[`docs/research-digest-sdd-automation.zh-TW.md`](docs/research-digest-sdd-automation.zh-TW.md)
+- **正式規格 v2**：[`specs/v2/`](specs/v2/)
+
+## 研究依據（節選）
+
+| 設計決定 | 研究依據 | 來源 |
+| --- | --- | --- |
+| 自報不可信、只信重跑 | reward hacking 43×；30–40% 未實作 | metr.org；DEV.to |
+| 確定性歸 driver | hook 100% vs prose ~80% | code.claude.com |
+| 短命窗口 | 50K tokens 可見品質衰退 | research.trychroma.com |
+| 風險評分自動續行 | L4 Approver「預設續行、例外暫停」 | arXiv 2506.12469 |
+| FAIL→PASS＋PASS→PASS 雙不變量 | SWE-bench harness | swebench.com |
+| 語意不確定即升級 | LLM judge 語意僅 60–70% | arXiv 2509.01494 |
+| 全自動仍需抽查 | ~45% 接受的 agent PR 需再修 | arXiv 2509.14745 |
+
+完整對照見 [`docs/research-digest-sdd-automation.zh-TW.md`](docs/research-digest-sdd-automation.zh-TW.md)。

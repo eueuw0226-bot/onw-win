@@ -1,0 +1,7 @@
+# ONW2 framework — ignore run artifacts and local cruft
+node_modules/
+evidence/
+.onw/
+*.log
+.DS_Store
+Thumbs.db

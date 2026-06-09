@@ -1,0 +1,100 @@
+// ONW2 per-change context: canonical paths, policy, ledger, run-state IO.
+
+import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { Ledger } from "./ledger.mjs";
+import { ensureDir, loadOrCreateKey, loadKeyIfPresent, nowIso, readJson, writeJson } from "./util.mjs";
+
+export const STATIONS = ["p0", "p1", "p2", "p3", "p4", "p5", "p6"];
+
+export function loadCtx(repoRoot, changeId, { createKey = true } = {}) {
+  const owRoot = join(repoRoot, "one-n-workflow");
+  const evidenceDir = join(owRoot, "evidence", changeId);
+  const policyPath = join(owRoot, "policy.json");
+  const policy = readJson(policyPath);
+  const key = createKey ? loadOrCreateKey(repoRoot, changeId) : loadKeyIfPresent(repoRoot, changeId);
+  const ledger = key ? new Ledger(join(evidenceDir, "ledger.jsonl"), key) : null;
+  return {
+    repoRoot,
+    owRoot,
+    changeId,
+    evidenceDir,
+    policy,
+    policyPath,
+    key,
+    ledger,
+    schemasDir: join(owRoot, "schemas"),
+    briefsDir: join(owRoot, "runtime", "briefs"),
+    rolesDir: join(owRoot, "runtime", "roles"),
+    paths: {
+      ledger: join(evidenceDir, "ledger.jsonl"),
+      runState: join(evidenceDir, "run-state.json"),
+      preflight: join(evidenceDir, "preflight.json"),
+      artifactsDir: join(evidenceDir, "artifacts"),
+      systemSpec: join(evidenceDir, "artifacts", "system-spec.json"),
+      impactMap: join(evidenceDir, "artifacts", "impact-map.json"),
+      risk: join(evidenceDir, "artifacts", "risk.json"),
+      rqLedger: join(evidenceDir, "artifacts", "rq-ledger.json"),
+      explorerReports: join(evidenceDir, "artifacts", "explorer-reports.json"),
+      digestsDir: join(evidenceDir, "digests"),
+      reportsDir: join(evidenceDir, "reports"),
+      windowsDir: join(evidenceDir, "windows"),
+      pauseReport: join(evidenceDir, "reports", "pause-report.md"),
+      approvalBrief: join(evidenceDir, "reports", "approval-brief.md"),
+      landReport: join(evidenceDir, "reports", "land-report.md"),
+      metrics: join(evidenceDir, "metrics.json"),
+    },
+  };
+}
+
+export function newRunState(ctx, storyPath) {
+  return {
+    schema: 2, // B2: windows[] removed — window facts live in ledger events
+    change_id: ctx.changeId,
+    story_path: storyPath,
+    run_status: "running",
+    station: "p0",
+    station_attempt: 0,
+    track: null,
+    window_plan: null, // B2 prejudge: "merged" (P1+P2 one window) | "split"
+    pause: null,
+    answers: [],
+    worktree: null,
+    build: {
+      session_id: null,
+      consecutive_red: 0,
+      total_red: 0,
+      bounces: 0,
+      fix_notes: [],
+      fix_round: 0,
+      pending_reds: [],
+      risk_flags: [],
+      last_feedback: null,
+      blocked_count: 0, // consecutive "blocked" reports (B1: distinct from reds; quota ⇒ T3)
+      answers_consumed: 0, // how many state.answers the builder has already seen
+      approved_protected_paths: [], // B2: protected-path T2 approvals (decide)
+    },
+    baseline: { run_id: null, head_sha: null },
+    p6: { merge_commit: null, final_run_id: null, archived: false, spec_index: null },
+    created_at: nowIso(),
+    updated_at: null,
+    ledger_head: { seq: 0, hash: null },
+  };
+}
+
+export function saveState(ctx, state) {
+  state.updated_at = nowIso();
+  if (ctx.ledger) state.ledger_head = ctx.ledger.head();
+  ensureDir(ctx.evidenceDir);
+  writeJson(ctx.paths.runState, state);
+}
+
+export function loadState(ctx) {
+  if (!existsSync(ctx.paths.runState)) return null;
+  return readJson(ctx.paths.runState);
+}
+
+// B2 (grill #4): per-window usage used to be duplicated into run-state
+// (windows[] — 23 entries blew CR-001's run-state to 272 lines against a
+// ≤100-line recovery promise). Protocol 2 made every window a ledger event;
+// the ledger is now the single source — metrics/status derive from it.

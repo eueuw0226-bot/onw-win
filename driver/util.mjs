@@ -1,0 +1,238 @@
+// ONW2 driver — shared utilities.
+// Deterministic primitives only: canonical JSON, hashing, atomic writes, tree-hash.
+
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { homedir } from "node:os";
+
+// --- canonical JSON -----------------------------------------------------
+// Stable recursive key sort, no whitespace. Hash inputs MUST go through this.
+
+export function canonicalJson(value) {
+  return JSON.stringify(sortValue(value));
+}
+
+function sortValue(value) {
+  if (Array.isArray(value)) return value.map(sortValue);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = sortValue(value[key]);
+    return out;
+  }
+  return value;
+}
+
+export function sha256Hex(input) {
+  return createHash("sha256").update(input).digest("hex");
+}
+
+export function hmacHex(keyHex, input) {
+  return createHmac("sha256", Buffer.from(keyHex, "hex")).update(input).digest("hex");
+}
+
+export function newKeyHex() {
+  return randomBytes(32).toString("hex");
+}
+
+export function nowIso() {
+  return new Date().toISOString();
+}
+
+// --- filesystem ---------------------------------------------------------
+
+export function ensureDir(path) {
+  mkdirSync(path, { recursive: true });
+  return path;
+}
+
+// Atomic write: tmp file + rename, so a kill -9 never leaves a torn file.
+export function atomicWriteFile(path, content) {
+  ensureDir(dirname(path));
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, path);
+}
+
+export function writeJson(path, value) {
+  atomicWriteFile(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+export function readJson(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+export function readJsonOr(path, fallback) {
+  try {
+    return readJson(path);
+  } catch {
+    return fallback;
+  }
+}
+
+export function readTextOr(path, fallback = "") {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return fallback;
+  }
+}
+
+// --- tree hash ----------------------------------------------------------
+// Deterministic content hash of a directory: sorted relative paths,
+// sha256 over "path\0filehash\n" lines. `exclude` takes path prefixes
+// relative to root (POSIX style).
+
+// Framework-pin scope: evidence/ is run-mutable by design; .claude/ is
+// session-local editor state (permission grants rewrite settings.local.json
+// mid-run — measured live: it T4'd an E2E run); legacy/ is retired pre-ONW2
+// templates kept only for reference (§8 雙生子歸零 / §13 退役 — B3 D6), never
+// loaded by driver/gates. None are trust surface.
+export const FRAMEWORK_PIN_EXCLUDE = Object.freeze(["evidence", ".claude", "legacy"]);
+
+export function treeHash(root, { exclude = [] } = {}) {
+  const files = [];
+  walk(root, root, files, exclude);
+  files.sort();
+  const acc = createHash("sha256");
+  for (const rel of files) {
+    const fileHash = sha256Hex(readFileSync(join(root, rel)));
+    acc.update(`${rel}\0${fileHash}\n`);
+  }
+  return { tree_hash: acc.digest("hex"), file_count: files.length };
+}
+
+// B2 (grill #2): the ONE shared "has the pinned framework drifted?" predicate.
+// Blueprint §6.4 demands the pin re-verified before every gate execution —
+// the recorder and the window spawners both refuse to produce one more piece
+// of evidence on a drifted framework. Milliseconds per call (tree minus
+// evidence/), so calling it per spawn is free in practice.
+export function frameworkDrift(owRoot, pinPayload) {
+  const current = treeHash(owRoot, { exclude: FRAMEWORK_PIN_EXCLUDE });
+  if (current.tree_hash === pinPayload.tree_hash) return null;
+  return `framework tree-hash drifted (pinned ${pinPayload.tree_hash.slice(0, 12)}…, now ${current.tree_hash.slice(0, 12)}…)`;
+}
+
+// Coded error so the machine can route it to T4 (tamper), not T1 (retry).
+export function pinDriftError(reason) {
+  const err = new Error(`refusing to spawn on a drifted framework: ${reason}`);
+  err.code = "ONW_PIN_DRIFT";
+  return err;
+}
+
+function walk(root, dir, out, exclude) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name);
+    const rel = relative(root, abs).split(sep).join("/");
+    if (exclude.some((ex) => rel === ex || rel.startsWith(`${ex}/`))) continue;
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) {
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      walk(root, abs, out, exclude);
+    } else if (entry.isFile()) {
+      if (entry.name === ".DS_Store") continue; // macOS noise, not content
+      out.push(rel);
+    }
+  }
+}
+
+// --- run/key locations --------------------------------------------------
+// The HMAC key lives OUTSIDE the target repo (agent write surfaces never
+// include it). Honest boundary: this is tamper-evident, not tamper-proof
+// (blueprint §6.5).
+
+export function keyDir() {
+  return join(process.env.ONW_KEY_DIR || join(homedir(), ".onw"), "keys");
+}
+
+export function keyPath(repoRoot, changeId) {
+  const fingerprint = sha256Hex(repoRoot).slice(0, 16);
+  return join(keyDir(), fingerprint, `${changeId}.key`);
+}
+
+export function loadOrCreateKey(repoRoot, changeId) {
+  const path = keyPath(repoRoot, changeId);
+  if (existsSync(path)) return readFileSync(path, "utf8").trim();
+  const key = newKeyHex();
+  ensureDir(dirname(path));
+  writeFileSync(path, `${key}\n`, { mode: 0o600 });
+  return key;
+}
+
+export function loadKeyIfPresent(repoRoot, changeId) {
+  const path = keyPath(repoRoot, changeId);
+  return existsSync(path) ? readFileSync(path, "utf8").trim() : null;
+}
+
+// --- misc ---------------------------------------------------------------
+
+export function shortId(prefix) {
+  return `${prefix}-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
+}
+
+export function isDir(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// --- win32 child-process portability ------------------------------------
+// The CLIs the driver spawns (npm, codex, claude, openspec) are installed as
+// .cmd shims on Windows; since the CVE-2024-27980 fix Node refuses to spawn a
+// .cmd/.bat without a shell. So on win32 every external spawn must route
+// through cmd.exe (shell:true). But shell:true makes Node join command+args
+// into ONE string with NO escaping, so paths with spaces/parens (e.g.
+// "新增資料夾 (2)") and the claude adapter's inline --json-schema JSON would be
+// mangled — we pre-quote each token here. POSIX is left byte-for-byte
+// untouched: shell:false, tokens verbatim. callers add { shell, windowsHide }.
+
+const WIN_QUOTE_RE = /[\s"()[\]{}^&|<>,;=%!`]/;
+
+// cmd.exe token quoting: wrap in double quotes; an embedded " becomes "" (the
+// cmd convention, not \"). Node adds one more outer quote pair which cmd's
+// `/s` strips, leaving these per-token quotes intact.
+export function winQuote(token) {
+  const s = String(token);
+  if (s === "") return '""';
+  if (!WIN_QUOTE_RE.test(s)) return s;
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+// Returns { command, args, shell } ready to hand to spawn/spawnSync. On POSIX
+// it is an identity passthrough; on win32 it quotes and flips shell on.
+export function win32SpawnArgs(command, args = []) {
+  if (process.platform !== "win32") {
+    return { command, args, shell: false };
+  }
+  return { command: winQuote(command), args: args.map(winQuote), shell: true };
+}
+
+// SIGKILL on a shell:true child only fells the cmd.exe parent — the real
+// grandchild (codex/claude/node) leaks and keeps burning tokens. On win32 use
+// taskkill to drop the whole tree; taskkill.exe is a real binary (no shell).
+export function killProcessTree(child) {
+  if (process.platform === "win32" && child && child.pid) {
+    try {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+      return;
+    } catch {
+      // fall through to a plain kill
+    }
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // already exited
+  }
+}

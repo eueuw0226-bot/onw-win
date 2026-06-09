@@ -1,0 +1,14 @@
+{
+  "$comment": "Driver-assembled per-station digest (≤150 lines rendered). Downstream stations receive digests, never full transcripts. metrics is intentionally open-shaped.",
+  "type": "object",
+  "properties": {
+    "station": { "type": "string", "enum": ["p0", "p1", "p2", "p3", "p4", "p5", "p6"] },
+    "change_id": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["ok", "paused", "failed"] },
+    "decisions": { "type": "array", "items": { "type": "string" } },
+    "open_items": { "type": "array", "items": { "type": "string" } },
+    "risk_flags": { "type": "array", "items": { "type": "string" } },
+    "metrics": { "type": "object" }
+  },
+  "required": ["station", "change_id", "status", "decisions", "open_items", "risk_flags", "metrics"]
+}

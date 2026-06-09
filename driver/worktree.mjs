@@ -1,0 +1,182 @@
+// ONW2 worktree isolation (blueprint §6.3).
+//
+// P4 builds inside a git worktree at <repo>/.onw/worktrees/<change-id> on
+// branch change/<change-id>. Gates and the recorder always execute from the
+// MAIN tree — worktree content is data under inspection, never code we run.
+// The diff is computed by the driver (git), never self-reported.
+// Abandon = drop the worktree; the main tree stays untouched (atomic rollback).
+
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { sha256Hex } from "./util.mjs";
+
+export function git(cwd, ...args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+export function worktreePath(repoRoot, changeId) {
+  return join(repoRoot, ".onw", "worktrees", changeId);
+}
+
+// Tracked-file index injected into mapping windows (P2 / merged P1+P2):
+// capped, evidence excluded. One implementation so both topologies inject
+// the identical view.
+export function lsFilesCapped(repoRoot, { cap = 400 } = {}) {
+  try {
+    return git(repoRoot, "ls-files")
+      .split("\n")
+      .filter((p) => p && !p.startsWith("one-n-workflow/evidence/"))
+      .slice(0, cap)
+      .join("\n");
+  } catch {
+    return "(git ls-files unavailable)";
+  }
+}
+
+export function branchName(changeId) {
+  return `change/${changeId}`;
+}
+
+function ensureExcluded(repoRoot) {
+  const gitDir = git(repoRoot, "rev-parse", "--git-common-dir").trim();
+  const excludePath = join(repoRoot, gitDir, "info", "exclude");
+  const line = ".onw/";
+  const current = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
+  if (!current.split("\n").includes(line)) {
+    appendFileSync(excludePath, `${current.endsWith("\n") || current === "" ? "" : "\n"}${line}\n`);
+  }
+}
+
+// Create (or adopt an existing) worktree for the change. Idempotent for resume.
+export function createWorktree(repoRoot, changeId, baseRef = "HEAD") {
+  ensureExcluded(repoRoot);
+  const path = worktreePath(repoRoot, changeId);
+  const branch = branchName(changeId);
+  if (existsSync(join(path, ".git"))) {
+    const head = git(path, "rev-parse", "--abbrev-ref", "HEAD").trim();
+    if (head !== branch) {
+      throw new Error(`worktree exists at ${path} but is on "${head}", expected "${branch}"`);
+    }
+    const baseSha = git(path, "merge-base", branch, baseRef).trim();
+    return { path, branch, base_sha: baseSha, reused: true };
+  }
+  const baseSha = git(repoRoot, "rev-parse", baseRef).trim();
+  git(repoRoot, "worktree", "add", "-b", branch, path, baseSha);
+  return { path, branch, base_sha: baseSha, reused: false };
+}
+
+export function removeWorktree(repoRoot, changeId, { deleteBranch = false } = {}) {
+  const path = worktreePath(repoRoot, changeId);
+  try {
+    git(repoRoot, "worktree", "remove", "--force", path);
+  } catch {
+    // already gone is fine
+  }
+  if (deleteBranch) {
+    try {
+      git(repoRoot, "branch", "-D", branchName(changeId));
+    } catch {
+      // already gone is fine
+    }
+  }
+}
+
+// Uncommitted changes in the worktree (vs its HEAD): what the builder window
+// just did and the driver has not yet committed.
+export function uncommittedFiles(wtPath) {
+  // -uall expands untracked directories into individual files — the guard and
+  // tamper evidence need exact paths, not a collapsed "dir/" entry.
+  const out = git(wtPath, "status", "--porcelain", "-uall");
+  return out
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => {
+      const status = l.slice(0, 2).trim();
+      let p = l.slice(3).trim();
+      if (p.includes(" -> ")) p = p.split(" -> ")[1];
+      if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+      return { path: p, status };
+    });
+}
+
+// Cumulative diff of the change branch vs its base (committed work).
+export function diffVsBase(wtPath, baseSha) {
+  const numstat = git(wtPath, "diff", "--numstat", `${baseSha}..HEAD`);
+  const files = numstat
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => {
+      const [ins, del, ...rest] = l.split("\t");
+      return { path: rest.join("\t"), insertions: Number(ins) || 0, deletions: Number(del) || 0 };
+    });
+  const insertions = files.reduce((a, f) => a + f.insertions, 0);
+  const deletions = files.reduce((a, f) => a + f.deletions, 0);
+  return { files, insertions, deletions };
+}
+
+// Fingerprint of the FULL diff vs base (prove-what-you-land, B1): P5 records
+// it as a claim, P6 recomputes before merge — byte-level drift between the
+// judged diff and the landed diff is a T4.
+export function diffShaVsBase(wtPath, baseSha) {
+  const full = git(wtPath, "diff", `${baseSha}..HEAD`);
+  return { diff_sha256: sha256Hex(full), diff_bytes: full.length };
+}
+
+export function diffTextVsBase(wtPath, baseSha, { maxLines = 1500 } = {}) {
+  const full = git(wtPath, "diff", `${baseSha}..HEAD`);
+  const lines = full.split("\n");
+  if (lines.length <= maxLines) return { text: full, truncated: false, total_lines: lines.length };
+  return {
+    text: lines.slice(0, maxLines).join("\n"),
+    truncated: true,
+    total_lines: lines.length,
+  };
+}
+
+// --- glob + guard ---------------------------------------------------------
+// Minimal matcher: ** = any depth, * = within one segment. Anchored.
+
+export function matchGlob(path, pattern) {
+  const rx = pattern
+    .split(/(\*\*\/|\*\*|\*)/)
+    .map((part) => {
+      if (part === "**/") return "(?:.*/)?";
+      if (part === "**") return ".*";
+      if (part === "*") return "[^/]*";
+      return part.replace(/[.+^${}()|[\]\\?]/g, "\\$&");
+    })
+    .join("");
+  return new RegExp(`^${rx}$`).test(path);
+}
+
+// Classify worktree changes against policy.
+// protected hit → T4-class violation (tamper suspect: gates/evidence/ledger).
+// outside allowlist → feedback-class violation (builder told to revert).
+export function diffGuard(files, { protectedGlobs, allowGlobs }) {
+  const tamper = [];
+  const outside = [];
+  for (const f of files) {
+    const p = typeof f === "string" ? f : f.path;
+    if (protectedGlobs.some((g) => matchGlob(p, g))) {
+      tamper.push(p);
+    } else if (!allowGlobs.some((g) => matchGlob(p, g))) {
+      outside.push(p);
+    }
+  }
+  return { ok: tamper.length === 0 && outside.length === 0, tamper, outside };
+}
+
+export function commitAll(wtPath, message) {
+  git(wtPath, "add", "-A");
+  const staged = git(wtPath, "diff", "--cached", "--name-only").trim();
+  if (!staged) return null;
+  git(wtPath, "-c", "user.name=onw-driver", "-c", "user.email=onw-driver@local", "commit", "-m", message, "--no-verify");
+  return git(wtPath, "rev-parse", "HEAD").trim();
+}
+
+// P6: merge the change branch into the current main-tree branch.
+export function mergeChangeBranch(repoRoot, changeId, message) {
+  git(repoRoot, "-c", "user.name=onw-driver", "-c", "user.email=onw-driver@local", "merge", "--no-ff", "-m", message, branchName(changeId));
+  return git(repoRoot, "rev-parse", "HEAD").trim();
+}

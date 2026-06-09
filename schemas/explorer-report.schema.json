@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "explorer-report",
+  "description": "One explorer window's return (K6 evidence contract): read-only findings with inputs_read/evidence/confidence. Kept strict-mode friendly (all required, additionalProperties false) — passed verbatim to the adapter as the window output schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["role", "inputs_read", "findings", "trust_gaps", "confidence"],
+  "properties": {
+    "role": { "type": "string", "enum": ["backend", "frontend", "testenv"] },
+    "inputs_read": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Concrete file paths actually read."
+    },
+    "findings": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Short, concrete observations about the impacted area."
+    },
+    "trust_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "area", "detail"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["info", "warn", "block"] },
+          "area": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      },
+      "description": "Same shape as impact-map baseline_trust.gaps; feeds the risk score."
+    },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}

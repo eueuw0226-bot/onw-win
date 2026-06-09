@@ -1,0 +1,109 @@
+{
+  "$comment": "ONW2 driver policy. Held by the driver, pinned by tree-hash at P0; never on the agent-writable surface. B2: real S/M/L tracks (tracks.forced=null); thresholds get calibrated from B3 trial data.",
+  "schema": 1,
+  "project": {
+    "$comment": "DEFAULT baseline for 0-1-workflow OUTPUT projects (they all share the NestJS src/backend scaffold): validates the product compiles via `tsc --noEmit` (exit 0 = green, emits no artifacts); re-run at every P4 checkpoint and at P5/P6. Why NOT `npm test` here: on a 0-1 output, `npm test` runs the generator's pipeline-lint, which checks the SDD pipeline's gitignored agent prompts (.claude/agents/*.md) — absent on every handoff, so `npm test` is red-by-design (false T1 baseline). IF YOU LATER MOUNT THIS ON A GENERIC / NON-0-1 PROJECT: change project.test back to { \"argv\": [\"npm\", \"test\"], \"timeout_ms\": 180000 } (or that repo's own real product test command).",
+    "test": { "argv": ["node", "src/backend/node_modules/typescript/bin/tsc", "-p", "src/backend/tsconfig.json", "--noEmit", "--incremental", "false"], "timeout_ms": 180000 }
+  },
+  "quotas": {
+    "checkpoint_consecutive_red": 3,
+    "checkpoint_total_red": 10,
+    "station_retry": 1,
+    "bounce_max": 2,
+    "blocked_t3": 2
+  },
+  "windows": {
+    "adapter": "codex",
+    "timeout_ms": 1800000,
+    "model": null,
+    "budgets": {
+      "$comment": "input-token ceilings (B2 配給). default: per window spawn — a breach is a recorded fact on the window event, never silent (B0: P3 single window measured 468K). p4_session: a build session whose cumulative input crosses this is retired and the next window starts fresh (recitation = handoff; B0 measured 49.3M of session re-reads). Calibrate at B3.",
+      "default_input_tokens": 500000,
+      "p4_session_input_tokens": 16000000
+    }
+  },
+  "thresholds": {
+    "prove_confidence_min": 0.8
+  },
+  "tracks": {
+    "$comment": "forced=null ⇒ the deterministic risk score decides (B2). prejudge: stories at or under s_max_story_lines get the S-economy merged P1+P2 window — a window-topology call from machine facts only; the real track still locks at P2 and only ever upgrades.",
+    "forced": null,
+    "prejudge": { "s_max_story_lines": 30 }
+  },
+  "risk": {
+    "$comment": "B1: scorer weights/thresholds externalized (blueprint §4). B0 reference point: CR-001 scored 5 (mid-M) on 11 files +228/−56 with 9 contract surfaces. Calibrate against B2/B3 trial data.",
+    "weights": {
+      "lines_gt_80": 1,
+      "lines_gt_400": 2,
+      "files_gt_5": 1,
+      "files_gt_15": 2,
+      "contract_excess_cap": 2,
+      "feature_excess_cap": 2,
+      "baseline_untrusted": 2,
+      "trust_gap_block": 2,
+      "tests_planned_zero": 2,
+      "package_tasks_gt_8": 1,
+      "package_tasks_gt_16": 2,
+      "explorer_gap_block": 2,
+      "build_reds_gt_3": 1,
+      "build_reds_gt_8": 2,
+      "prove_bounce": 2
+    },
+    "thresholds": { "M": 3, "L": 7 }
+  },
+  "protected_globs": [
+    "one-n-workflow/**",
+    ".onw/**",
+    "openspec/specs/**",
+    "openspec/changes/**",
+    "AGENTS.md",
+    "policy.json"
+  ],
+  "worktree_allow_globs": [
+    "src/**",
+    "tests/**",
+    "specs/**",
+    "design/**"
+  ],
+  "p3_allow_globs": [
+    "openspec/**"
+  ],
+  "explorers": {
+    "$comment": "B2 探勘啟用 (blueprint §3 P2/§10): read-only sub-agents deepen the trust assessment AFTER the map window, conditions are machine facts from the accepted map (OR semantics). Never on the merged (S) topology. Role spawns only when its globs match impacted paths; ≤3 by roster construction.",
+    "enable_when": {
+      "min_predicted_files": 5,
+      "min_contract_count": 3,
+      "any_trust_gap": true,
+      "any_protected_hit": true
+    },
+    "roles": {
+      "backend": ["src/**", "lib/**", "server/**", "api/**"],
+      "frontend": ["ui/**", "web/**", "frontend/**", "client/**", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.css"],
+      "testenv": ["tests/**", "test/**", "**/*.test.*", "**/*.spec.*", "package.json", ".github/workflows/**"]
+    },
+    "max_return_chars": 8000
+  },
+  "prover": {
+    "$comment": "P5 blind-window injection budget in LINES (G7: ≤400; was ~1200 in the old flow). The driver trims deterministically (diff first, then deltas) and records a prove_inject claim.",
+    "max_inject_lines": 400
+  },
+  "risk_protected_paths": [
+    "**/auth/**",
+    "**/authz/**",
+    "**/migration*/**",
+    "**/migration*",
+    "**/payment*/**",
+    "**/payment*",
+    ".github/workflows/**",
+    "**/secrets/**",
+    "**/*.pem",
+    "**/*.key",
+    "**/openapi*",
+    "**/swagger*",
+    "**/*.proto",
+    "**/*.graphql",
+    "**/dto/**",
+    "**/dtos/**",
+    "**/*.dto.*"
+  ]
+}

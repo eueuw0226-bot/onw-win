@@ -1,0 +1,41 @@
+{
+  "$comment": "P1 frame window output. Strict-mode friendly: passed verbatim to codex exec --output-schema. Every RQ must carry a verbatim user_story_quote (G14); the driver verifies the quote is a substring of the story file.",
+  "type": "object",
+  "properties": {
+    "change_id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "rqs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "rq_id": { "type": "string", "pattern": "^RQ-[0-9]{2}$" },
+          "statement": { "type": "string", "minLength": 1 },
+          "user_story_quote": { "type": "string", "minLength": 5 },
+          "acceptance": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+          "kind": { "type": "string", "enum": ["functional", "validation", "compatibility", "non_functional"] }
+        },
+        "required": ["rq_id", "statement", "user_story_quote", "acceptance", "kind"],
+        "additionalProperties": false
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "pattern": "^OQ-[0-9]{2}$" },
+          "question": { "type": "string", "minLength": 1 },
+          "severity": { "type": "string", "enum": ["blocking", "assumable"] },
+          "assumption": { "type": ["string", "null"] }
+        },
+        "required": ["id", "question", "severity", "assumption"],
+        "additionalProperties": false
+      }
+    },
+    "non_goals": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["change_id", "title", "rqs", "open_questions", "non_goals"],
+  "additionalProperties": false
+}

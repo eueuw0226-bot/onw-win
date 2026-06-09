@@ -1,0 +1,39 @@
+{
+  "$comment": "P3 plan window final message. The OpenSpec package itself lives on disk (openspec/changes/<id>/); this handoff carries the RQ traceability rows for rq-ledger. task_ids must match the tasks.md grammar: '- [ ] T<n>[.<m>] [test|impl|spec|chore] <text>'.",
+  "type": "object",
+  "properties": {
+    "change_id": { "type": "string", "minLength": 1 },
+    "capabilities": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "rq_rows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "rq_id": { "type": "string", "pattern": "^RQ-[0-9]{2}$" },
+          "openspec_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+          "delta_files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+          "task_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^T[0-9]+(\\.[0-9]+)?$" } },
+          "test_refs": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["rq_id", "openspec_refs", "delta_files", "task_ids", "test_refs"],
+        "additionalProperties": false
+      }
+    },
+    "deferrals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rq_id": { "type": "string", "pattern": "^RQ-[0-9]{2}$" },
+          "reason": { "type": "string", "minLength": 1 }
+        },
+        "required": ["rq_id", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "notes": { "type": "string" }
+  },
+  "required": ["change_id", "capabilities", "rq_rows", "deferrals", "notes"],
+  "additionalProperties": false
+}

@@ -1,0 +1,72 @@
+{
+  "$comment": "Single-file RQ lifecycle (replaces the old 4 tables: matrix/completion/verification/grill). Driver-written; agents contribute via station handoffs only. Deferrals exist ONLY as the structured field here (G5).",
+  "type": "object",
+  "properties": {
+    "change_id": { "type": "string", "minLength": 1 },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rq_id": { "type": "string", "pattern": "^RQ-[0-9]{2}$" },
+          "user_story_quote": { "type": "string", "minLength": 5 },
+          "openspec_refs": { "type": "array", "items": { "type": "string" } },
+          "plan": {
+            "type": "object",
+            "properties": {
+              "delta_files": { "type": "array", "items": { "type": "string" } },
+              "task_ids": { "type": "array", "items": { "type": "string" } },
+              "test_refs": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["delta_files", "task_ids", "test_refs"]
+          },
+          "implemented": {
+            "type": "object",
+            "properties": {
+              "checkpoint_run_ids": { "type": "array", "items": { "type": "string" } },
+              "files": { "type": "array", "items": { "type": "string" } },
+              "fail_to_pass": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "red_run_id": { "type": "string" },
+                    "green_run_id": { "type": "string" }
+                  },
+                  "required": ["red_run_id", "green_run_id"]
+                }
+              }
+            },
+            "required": ["checkpoint_run_ids", "files", "fail_to_pass"]
+          },
+          "verified": {
+            "type": "object",
+            "properties": {
+              "verdict": { "type": "string", "enum": ["pending", "pass", "fail", "uncertain"] },
+              "run_ids": { "type": "array", "items": { "type": "string" } },
+              "confidence": { "type": ["number", "null"] }
+            },
+            "required": ["verdict", "run_ids", "confidence"]
+          },
+          "grill": {
+            "type": "object",
+            "properties": {
+              "alignment": { "type": "string", "enum": ["pending", "aligned", "drift", "violation"] },
+              "evidence": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["alignment", "evidence"]
+          },
+          "deferral": {
+            "type": ["object", "null"],
+            "properties": {
+              "reason": { "type": "string" },
+              "decision_event_seq": { "type": ["integer", "null"] }
+            }
+          }
+        },
+        "required": ["rq_id", "user_story_quote", "openspec_refs", "plan", "implemented", "verified", "grill", "deferral"]
+      }
+    }
+  },
+  "required": ["change_id", "rows"]
+}

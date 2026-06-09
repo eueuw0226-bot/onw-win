@@ -1,0 +1,44 @@
+{
+  "$comment": "S0 pilot 度量模板。複製到 repo 根目錄存為 metrics-baseline.json 後逐 phase 填寫。null = 未填。",
+  "pilot": {
+    "change_id": "add-task-priority",
+    "date": null,
+    "runtime": null,
+    "model": null,
+    "branch": "pilot/s0-add-task-priority",
+    "workflow_commit": "1482ac1"
+  },
+  "phases": [
+    { "phase": 0, "name": "readiness", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 1, "name": "baseline-trust", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 2, "name": "system-spec", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 3, "name": "impact-analysis", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 4, "name": "openspec-package", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 5, "name": "apply", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 6, "name": "verify", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" },
+    { "phase": 7, "name": "archive", "input_tokens": null, "output_tokens": null, "wall_minutes": null, "human_touches": null, "human_minutes": null, "artifacts_files": null, "artifacts_lines": null, "gate_result": null, "notes": "" }
+  ],
+  "totals": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "wall_minutes": null,
+    "human_touches": null,
+    "human_minutes": null,
+    "artifacts_files": null,
+    "artifacts_lines": null
+  },
+  "self_report_audit": {
+    "$comment": "G2 觀測：Phase 5/6 結束後你親自重跑 npm test，對照 agent 自報結果",
+    "phase5_agent_claim": null,
+    "phase5_actual_rerun": null,
+    "phase6_agent_claim": null,
+    "phase6_actual_rerun": null,
+    "discrepancies": []
+  },
+  "friction_log": [],
+  "deviations": [
+    "no Skill installed (G12) — manual per-phase kickoff prompts instead of Skill-driven flow",
+    "no custom agent definitions (G12) — main agent played baseline-trust-reviewer / openspec-change-planner / final-reviewer roles",
+    "no e2e/ directory in baseline by design — E2E-related conditional checks expected to be N/A"
+  ]
+}

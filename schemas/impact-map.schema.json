@@ -1,0 +1,95 @@
+{
+  "$comment": "P2 map window output. File paths are existence-verified by the driver (anti-hallucination). baseline_trust is the scoped trust assessment (old Phase 1's judgement half). The risk score derives blast radius (changed files + feature/contract counts) from entries[]; risk_inputs supplies only the agent estimates predicted_diff_lines + tests_planned — its predicted_files/feature_count/contract_count are telemetry, not scored (B3 grill R1).",
+  "type": "object",
+  "properties": {
+    "change_id": { "type": "string", "minLength": 1 },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "rq_id": { "type": "string", "pattern": "^RQ-[0-9]{2}$" },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "action": { "type": "string", "enum": ["modify", "create", "read"] },
+                "reason": { "type": "string", "minLength": 1 }
+              },
+              "required": ["path", "action", "reason"],
+              "additionalProperties": false
+            }
+          },
+          "features": { "type": "array", "items": { "type": "string" } },
+          "contracts": { "type": "array", "items": { "type": "string" } },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "action": { "type": "string", "enum": ["modify", "create"] },
+                "note": { "type": "string" }
+              },
+              "required": ["path", "action", "note"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["rq_id", "files", "features", "contracts", "tests"],
+        "additionalProperties": false
+      }
+    },
+    "test_infra": {
+      "type": "object",
+      "properties": {
+        "runner": { "type": "string" },
+        "command": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "required": ["runner", "command", "notes"],
+      "additionalProperties": false
+    },
+    "baseline_trust": {
+      "type": "object",
+      "properties": {
+        "scope_note": { "type": "string", "minLength": 1 },
+        "trusted": { "type": "boolean" },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "area": { "type": "string", "minLength": 1 },
+              "detail": { "type": "string", "minLength": 1 },
+              "severity": { "type": "string", "enum": ["info", "warn", "block"] }
+            },
+            "required": ["area", "detail", "severity"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["scope_note", "trusted", "gaps"],
+      "additionalProperties": false
+    },
+    "risk_inputs": {
+      "type": "object",
+      "$comment": "Scored: predicted_diff_lines + tests_planned. Telemetry only (the scorer counts entries[] instead — B3 grill R1): predicted_files, feature_count, contract_count. Kept required for drift visibility.",
+      "properties": {
+        "predicted_diff_lines": { "type": "integer", "minimum": 0 },
+        "predicted_files": { "type": "integer", "minimum": 0 },
+        "feature_count": { "type": "integer", "minimum": 0 },
+        "contract_count": { "type": "integer", "minimum": 0 },
+        "tests_planned": { "type": "integer", "minimum": 0 },
+        "notes": { "type": "string" }
+      },
+      "required": ["predicted_diff_lines", "predicted_files", "feature_count", "contract_count", "tests_planned", "notes"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["change_id", "entries", "test_infra", "baseline_trust", "risk_inputs"],
+  "additionalProperties": false
+}

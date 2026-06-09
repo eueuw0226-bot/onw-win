@@ -1,0 +1,13 @@
+{
+  "$comment": "P4 build window final message, one per task. The builder's own test runs are its development loop — never evidence. The driver's checkpoint run decides the verdict.",
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "pattern": "^T[0-9]+(\\.[0-9]+)?$" },
+    "status": { "type": "string", "enum": ["done", "blocked"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "files_touched": { "type": "array", "items": { "type": "string" } },
+    "blocked_reason": { "type": ["string", "null"] }
+  },
+  "required": ["task_id", "status", "summary", "files_touched", "blocked_reason"],
+  "additionalProperties": false
+}

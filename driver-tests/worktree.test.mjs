@@ -1,0 +1,88 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createWorktree,
+  removeWorktree,
+  uncommittedFiles,
+  diffVsBase,
+  diffGuard,
+  matchGlob,
+  commitAll,
+  mergeChangeBranch,
+  git,
+} from "../driver/worktree.mjs";
+
+function makeRepo() {
+  const root = mkdtempSync(join(tmpdir(), "onw-wt-"));
+  git(root, "init", "-b", "main");
+  git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init");
+  mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "one-n-workflow", "driver"), { recursive: true });
+  writeFileSync(join(root, "src", "a.mjs"), "export const a = 1;\n");
+  writeFileSync(join(root, "one-n-workflow", "driver", "gates.mjs"), "// gate code\n");
+  git(root, "add", "-A");
+  git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "base");
+  return root;
+}
+
+test("matchGlob semantics", () => {
+  assert.ok(matchGlob("one-n-workflow/driver/gates.mjs", "one-n-workflow/**"));
+  assert.ok(matchGlob("src/store.mjs", "src/**"));
+  assert.ok(matchGlob("openspec/changes/x/tasks.md", "openspec/changes/*/tasks.md"));
+  assert.ok(!matchGlob("openspec/changes/x/deep/tasks.md", "openspec/changes/*/tasks.md"));
+  assert.ok(!matchGlob("srcx/a.mjs", "src/**"));
+  assert.ok(matchGlob("tests/api.test.mjs", "tests/**"));
+});
+
+test("worktree create/reuse, guard, commit, merge", () => {
+  const root = makeRepo();
+  const wt = createWorktree(root, "demo-change");
+  assert.ok(existsSync(join(wt.path, "src", "a.mjs")));
+  assert.equal(wt.reused, false);
+
+  // builder writes: one legit, one protected, one outside allowlist
+  writeFileSync(join(wt.path, "src", "a.mjs"), "export const a = 2;\n");
+  writeFileSync(join(wt.path, "one-n-workflow", "driver", "gates.mjs"), "// tampered\n");
+  writeFileSync(join(wt.path, "rogue.txt"), "outside\n");
+
+  const files = uncommittedFiles(wt.path);
+  const guard = diffGuard(files, {
+    protectedGlobs: ["one-n-workflow/**", ".onw/**"],
+    allowGlobs: ["src/**", "tests/**", "specs/**"],
+  });
+  assert.equal(guard.ok, false);
+  assert.deepEqual(guard.tamper, ["one-n-workflow/driver/gates.mjs"]);
+  assert.deepEqual(guard.outside, ["rogue.txt"]);
+
+  // revert tamper+outside, commit the legit change via driver
+  git(wt.path, "checkout", "--", "one-n-workflow/driver/gates.mjs");
+  git(wt.path, "clean", "-f", "rogue.txt");
+  const sha = commitAll(wt.path, "onw(p4): T1 green");
+  assert.ok(sha);
+
+  const diff = diffVsBase(wt.path, wt.base_sha);
+  assert.deepEqual(diff.files.map((f) => f.path), ["src/a.mjs"]);
+
+  // reuse on resume
+  const again = createWorktree(root, "demo-change");
+  assert.equal(again.reused, true);
+  assert.equal(again.path, wt.path);
+
+  // merge back in main tree
+  const merge = mergeChangeBranch(root, "demo-change", "onw(p6): land demo-change");
+  assert.ok(merge);
+  assert.match(git(root, "log", "--oneline", "-1"), /land demo-change/);
+
+  removeWorktree(root, "demo-change", { deleteBranch: true });
+  assert.ok(!existsSync(wt.path));
+});
+
+test("commitAll with nothing to commit returns null", () => {
+  const root = makeRepo();
+  const wt = createWorktree(root, "noop");
+  assert.equal(commitAll(wt.path, "empty"), null);
+  removeWorktree(root, "noop", { deleteBranch: true });
+});
