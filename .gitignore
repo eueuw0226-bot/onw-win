@@ -3,5 +3,6 @@ node_modules/
 evidence/
 .onw/
 *.log
+*.scip
 .DS_Store
 Thumbs.db

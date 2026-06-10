@@ -33,6 +33,7 @@ export function loadCtx(repoRoot, changeId, { createKey = true } = {}) {
       artifactsDir: join(evidenceDir, "artifacts"),
       systemSpec: join(evidenceDir, "artifacts", "system-spec.json"),
       impactMap: join(evidenceDir, "artifacts", "impact-map.json"),
+      codeGraph: join(evidenceDir, "artifacts", "code-graph.json"),
       risk: join(evidenceDir, "artifacts", "risk.json"),
       rqLedger: join(evidenceDir, "artifacts", "rq-ledger.json"),
       explorerReports: join(evidenceDir, "artifacts", "explorer-reports.json"),

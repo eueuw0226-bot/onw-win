@@ -9,7 +9,8 @@ import { treeHash, writeJson, isDir, readTextOr, FRAMEWORK_PIN_EXCLUDE } from ".
 import { git } from "../worktree.mjs";
 import { saveState } from "../context.mjs";
 import { CURRENT_PROTOCOL } from "../gates/pack.mjs";
-import { appendVerdict, pauseRun, writeDigest } from "./common.mjs";
+import { buildCodeGraph, codegraphEnabled } from "../codegraph.mjs";
+import { acceptArtifact, appendVerdict, pauseRun, writeDigest } from "./common.mjs";
 
 export async function run(ctx, state) {
   // Integrity pins FIRST (ledger's opening events, blueprint §6.4): freeze the
@@ -129,11 +130,33 @@ export async function run(ctx, state) {
     head_sha: git(ctx.repoRoot, "rev-parse", "HEAD").trim(),
   };
 
+  // Code graph (A+B+C): deterministic real-graph index of the baseline tree.
+  // Advisory — a non-TS / missing-indexer target degrades to no-graph and
+  // NEVER pauses (P0 stays hands-off). Idempotent across resume: the baseline
+  // HEAD is frozen, so build once per run (skip if already accepted).
+  let codeGraph = null;
+  if (codegraphEnabled(ctx)) {
+    const built = ctx.ledger.byType("artifact_accept").some((e) => e.payload.artifact === "code-graph");
+    if (built) {
+      codeGraph = { status: "already-built" };
+    } else {
+      const outScip = join(ctx.paths.artifactsDir, "index.scip");
+      const r = buildCodeGraph(ctx, { station: "p0", repoRoot: ctx.repoRoot, outScip, outJson: ctx.paths.codeGraph });
+      if (r.ok) {
+        acceptArtifact(ctx, { station: "p0", artifact: "code-graph", path: ctx.paths.codeGraph, value: r.graph });
+        codeGraph = { status: "ok", stats: r.graph.stats, index_run: r.indexRun.run_id, decode_run: r.decodeRun.run_id };
+      } else {
+        codeGraph = { status: "degraded", stage: r.stage, run: (r.decodeRun ?? r.indexRun)?.run_id ?? null };
+      }
+    }
+  }
+
   writeJson(ctx.paths.preflight, {
     change_id: ctx.changeId,
     probes,
     openspec_init_run: openspecInit,
     baseline: state.baseline,
+    code_graph: codeGraph,
     generated_by: "driver",
   });
 
@@ -144,10 +167,19 @@ export async function run(ctx, state) {
     decisions: [
       probes.openspec_workspace ? "openspec workspace ready" : "openspec workspace MISSING",
       `baseline frozen green (run ${baseline.run_id})`,
+      ...(codeGraph?.status === "ok"
+        ? [`code-graph: ${codeGraph.stats.symbols} symbols, ${codeGraph.stats.references} refs (index run ${codeGraph.index_run})`]
+        : []),
     ],
     open_items: [],
-    risk_flags: probes.specs_index ? [] : ["no specs/onw-baseline/spec-index.md — brownfield baseline thin"],
-    metrics: { baseline_duration_ms: baseline.duration_ms },
+    risk_flags: [
+      ...(probes.specs_index ? [] : ["no specs/onw-baseline/spec-index.md — brownfield baseline thin"]),
+      ...(codeGraph?.status === "degraded" ? [`code-graph degraded at ${codeGraph.stage} (advisory; run continued)`] : []),
+    ],
+    metrics: {
+      baseline_duration_ms: baseline.duration_ms,
+      ...(codeGraph?.status === "ok" ? { code_graph_symbols: codeGraph.stats.symbols, code_graph_refs: codeGraph.stats.references } : {}),
+    },
   });
 
   return { advance: true };

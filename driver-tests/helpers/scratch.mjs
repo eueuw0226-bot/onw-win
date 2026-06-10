@@ -69,6 +69,10 @@ export function makeScratchRepo({ policy = null } = {}) {
   const pPath = join(ow, "policy.json");
   const p = JSON.parse(readFileSync(pPath, "utf8"));
   p.tracks = { forced: "M", prejudge: { s_max_story_lines: 0 } };
+  // Code-graph off by default in scratch repos (synthetic, non-TS): keeps the
+  // station/dry suites hermetic (no scip-typescript spawn). The dedicated
+  // codegraph suite exercises it directly; a test may re-enable via override.
+  if (p.project?.codegraph) p.project.codegraph.enable = false;
   deepMerge(p, policy ?? {});
   writeFileSync(pPath, `${JSON.stringify(p, null, 2)}\n`);
 

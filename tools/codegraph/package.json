@@ -1,0 +1,13 @@
+{
+  "name": "onw-codegraph-decode",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ONW2 code-graph: decode an official SCIP index (index.scip) into a normalized, byte-stable JSON graph. Driver-invoked tool (recordRun); keeps the driver core zero-dependency. Reads the official scip.proto schema so the index stays 100% official SCIP.",
+  "bin": {
+    "onw-scip-decode": "decode.mjs"
+  },
+  "dependencies": {
+    "protobufjs": "^8.6.2"
+  }
+}
