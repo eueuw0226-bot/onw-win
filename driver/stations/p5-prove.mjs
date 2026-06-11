@@ -60,6 +60,26 @@ export async function run(ctx, state) {
     note: `PASS→PASS vs baseline ${state.baseline.run_id}${lite && ctx.policy.project.test_targeted ? " (S targeted suite; P6 reruns the full suite on main)" : ""}`,
   });
 
+  // --- e2e advisory tier (MVP) -------------------------------------------
+  // Non-gating evidence: run the project's Playwright suite AFTER the fast
+  // suite is green, on M/L tracks only. We record a `run` event but append NO
+  // verdict — the gate battery (run-citations / report-coherence) never sees
+  // it, so a red / flaky / env-not-up e2e can never bounce P5, burn the red
+  // quota, or block P6. This is the "learn if e2e runs stably in the worktree"
+  // phase before it is promoted to a gating tier.
+  const e2e = ctx.policy.project.e2e;
+  if (e2e && e2e.enable !== false && (state.track === "M" || state.track === "L")) {
+    const er = recordRun(ctx.ledger, ctx.evidenceDir, {
+      station: "p5",
+      label: "p5-e2e-advisory",
+      argv: e2e.argv,
+      cwd: wt.path,
+      timeoutMs: e2e.timeout_ms,
+      env: e2e.env,
+    });
+    console.log(`[onw]   p5 e2e (advisory): ${er.ok ? "green" : "RED (non-gating)"} (run ${er.run_id}, ${Math.round(er.duration_ms / 1000)}s)`);
+  }
+
   const osValidate = recordRun(ctx.ledger, ctx.evidenceDir, {
     station: "p5",
     label: "openspec-validate-strict",

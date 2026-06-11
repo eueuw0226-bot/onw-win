@@ -74,7 +74,7 @@ T3 問題卡關／T4 竄改嫌疑／T5 低信心）。
 git clone https://github.com/eueuw0226-bot/onw-win.git <目標專案>/one-n-workflow
 ```
 
-`policy.json` 的 `project.test` **預設 = 後端 tsc**（`tsc --noEmit`），直接適用 0-1 workflow 產物（共用 NestJS `src/backend` scaffold，綠、不產 artifact）。**只有接通用／非 0-1 專案時**才需要改成該 repo 的真實測試指令（例如 `{ "argv": ["npm","test"], "timeout_ms": 180000 }`）。
+`policy.json` 的 `project.test` = **fast 真套件**（`tools/fast-test/run.mjs`：依序跑 backend prisma generate → 雙 tsc → jest → vitest，缺哪層自動跳過、**全綠才 exit 0**）。掛上專案後**務必先手動驗一次基線全綠**（見下方「使用流程」步驟 3），否則 P0 會因紅基線停機（T1）。要回到「只做型別檢查」模式，照 `policy.json` 內 `project.test.$comment` 的 rollback 指令改回即可。
 
 ### 2) 跑一條變更（從目標專案根目錄）
 
@@ -100,6 +100,71 @@ node --test driver-tests/*.test.mjs   # POSIX 下 77 pass
 ```
 
 > **Windows 注意**：`driver-tests/` 的自測帶 POSIX 假設（shebang stub binary、路徑助手），在 Windows 上會顯示部分失敗——**那是測試 harness 的假設，不是 driver bug**（production 的 `onw start` 路徑不走這些）。Windows 上真正的健康證明是「跑一條真實變更落地」，pilot 已驗證 P0→P6。
+
+---
+
+## 使用流程（端到端）
+
+> 從「掛上一個專案」到「一條變更落地」的完整操作順序。除步驟 1 外，指令都從**目標專案根目錄**執行。
+
+### 步驟 0 — 確認機器前置
+```bash
+node -v                  # Node 18+
+codex --version          # 或 claude；且必須「已登入」（P1–P5 開窗要用）
+openspec --version       # 需 v1.4+（P3 validate / P6 archive）
+```
+
+### 步驟 1 — 掛載框架
+把本 repo 複製進目標根、命名**剛好** `one-n-workflow/`（掛載路徑寫死，改名會找不到）：
+```bash
+git clone <repo-url> <目標專案>/one-n-workflow
+```
+
+### 步驟 2 — 安裝執行環境
+ONW2 在 worktree 內以 junction 共用主樹依賴，所以**主樹必須先裝好**：
+```bash
+cd <目標專案>
+npm install                          # 前後端依賴（含 jest / vitest / @playwright/test）
+npx playwright install               # e2e 瀏覽器 binary（要跑 P5 e2e advisory 才需要）
+cd src/backend && npx prisma generate && cd ../..   # 後端若用 Prisma
+```
+
+### 步驟 3 — ✅ 驗證基線全綠（最關鍵的 gate）
+P0 要求基線在 `project.test` 上 **100% 綠**，先手動驗一次：
+```bash
+node one-n-workflow/tools/fast-test/run.mjs   # 末行須為：[fast-test] overall: PASS
+```
+紅就先修綠或隔離 flaky 測試——否則 `onw start` 會卡在 P0（紅基線 → T1）。
+
+### 步驟 4 — 寫 story、確認 git 乾淨
+- `git status` 必須**乾淨**（髒樹會被啟動把關擋下）。
+- 寫一條 user story：**≤30 行 → 走 S 經濟軌**（P1+P2 合窗、最快驗完整鏈）；>30 行 → split（較完整）。
+
+### 步驟 5 — 起跑
+```bash
+node one-n-workflow/bin/onw.mjs start <change-id> --story change-requests/<story>.md
+```
+- **S / M 軌**：全自動 P0 → P6 落地，過程 0 人工。
+- **L 軌**：P3 後暫停一次（整條管線唯一常設人工核准點）。
+
+### 步驟 6 — 暫停處理（五觸發）
+過程中若暫停（T1 修不動／T2 大軌或保護路徑／T3 問題卡關／T4 竄改／T5 低信心）：
+```bash
+node one-n-workflow/bin/onw.mjs status <id>    # ≤100 行恢復索引，先看卡在哪
+node one-n-workflow/bin/onw.mjs decide <id>    # 真人 TTY 核准 / 答問
+node one-n-workflow/bin/onw.mjs resume <id>    # 暫停或崩潰後續跑
+```
+
+### 步驟 7 — 落地後稽核（可選）
+```bash
+node one-n-workflow/bin/onw.mjs audit <id>     # 離線重跑完整 9 道 gate 電池
+```
+
+### 這條管線跑哪些測試（測試分層）
+| 層 | 指令（`policy.json`） | 在哪跑 | 性質 |
+| --- | --- | --- | --- |
+| **fast 真套件** | `project.test`（雙 tsc + jest + vitest） | P0 基線 · P4 每 checkpoint · P5 · P6 | **行為測試，全綠才算數（gating）**——讓 FAIL→PASS 證明「功能會動」而非「能編譯」 |
+| **e2e** | `project.e2e`（Playwright） | P5（M/L 軌、fast 綠之後） | **advisory**：記證據、不擋路、不吃紅額度、retries 吸抖動。穩定後再升 gating |
 
 ---
 

@@ -2,7 +2,17 @@
   "$comment": "ONW2 driver policy. Held by the driver, pinned by tree-hash at P0; never on the agent-writable surface. B2: real S/M/L tracks (tracks.forced=null); thresholds get calibrated from B3 trial data.",
   "schema": 1,
   "project": {
-    "test": { "argv": ["node", "src/backend/node_modules/typescript/bin/tsc", "-p", "src/backend/tsconfig.json", "--noEmit", "--incremental", "false"], "timeout_ms": 180000 },
+    "test": {
+      "$comment": "FAST behavioral tier — the per-checkpoint suite the driver runs at P0/P4/P5/P6. {ow} resolves (in loadCtx) to the absolute one-n-workflow root, so the wrapper runs from any cwd; the wrapper itself tests process.cwd() (the worktree at P4/P5, main at P0/P6). It runs, in order: backend prisma generate, backend tsc, frontend tsc, backend jest, frontend vitest — each SKIPPED if absent, exit 0 ONLY if all pass (never a pass-threshold). This makes a checkpoint 'green' mean BEHAVES, not just compiles (seam C). PREREQUISITE: the mounted project's baseline must be 100% green on this suite or P0 red-baseline -> T1; verify once before first run. ROLLBACK to type-check-only: argv = [\"node\", \"src/backend/node_modules/typescript/bin/tsc\", \"-p\", \"src/backend/tsconfig.json\", \"--noEmit\", \"--incremental\", \"false\"].",
+      "argv": ["node", "{ow}/tools/fast-test/run.mjs"],
+      "timeout_ms": 300000
+    },
+    "e2e": {
+      "$comment": "MVP e2e tier (ADVISORY). The driver runs this at P5 on M/L tracks only, AFTER the fast suite is green — it records a `run` event as NON-GATING evidence (no verdict appended; never bounces P5, never burns the red quota, never blocks P6). A red / flaky / env-not-up e2e is therefore harmless here: this is the 'learn if e2e runs stably in the worktree' phase before it earns teeth. Browsers resolve from the machine-global Playwright cache (`npx playwright install` once). If the project's playwright.config lives under e2e/, append [\"--config\", \"e2e/playwright.config.ts\"] to argv. Set enable=false (or remove this key) to skip. Promote to gating only after observing flakiness across several real changes.",
+      "enable": true,
+      "argv": ["npx", "playwright", "test", "--retries=1"],
+      "timeout_ms": 600000
+    },
     "codegraph": {
       "$comment": "P0 code-graph (A+B+C). enable=true builds a deterministic real-graph index of the baseline tree at P0 — advisory: a non-TS/missing-indexer target degrades to no-graph, never pauses. Two recorded steps (recordRun): index = official scip-typescript -> index.scip (official SCIP format); decode = vendored protobufjs decoder -> normalized byte-stable JSON graph with reverse adjacency (def->refs). Placeholders the driver fills: {repo} target root, {ow} one-n-workflow root, {out_scip}/{out_json} under evidence/. The indexer is a swappable seam (any compiler-grade indexer that emits SCIP).",
       "enable": true,
@@ -72,12 +82,13 @@
   "worktree_allow_globs": [
     "src/**",
     "tests/**",
+    "e2e/**",
     "specs/**",
     "design/**"
   ],
   "worktree_provision": {
     "$comment": "B3 pilot fix. `git worktree add` checks out only TRACKED files, so a real build is missing its toolchain and is hostile to tracked build output. node_modules: paths (relative to repo root) the driver junctions in from the main tree after worktree creation — a read-only toolchain share so tsc/jest run without npm install (instant, no copy, no admin; removed before `git worktree remove` so the junction is never followed into the main tree). build_output_globs: git pathspecs whose tracked files are set --skip-worktree, so a builder rebuild of committed output (this 0-1 scaffold tracks src/backend/dist) does not show up as a FALSE protected-path hit or pollute the landed diff. The trade-off: tracked dist is NOT re-committed per change — it goes stale and must be rebuilt by the normal build/deploy step (correct: per-change dist churn does not belong in the SDD source diff). Empty lists or absent key => no-op (generic non-0-1 targets, where node_modules is usually untracked anyway).",
-    "node_modules": ["node_modules", "src/backend/node_modules", "src/frontend/node_modules"],
+    "node_modules": ["node_modules", "src/backend/node_modules", "src/frontend/node_modules", "e2e/node_modules"],
     "build_output_globs": ["src/backend/dist", "src/frontend/dist"]
   },
   "p3_allow_globs": [

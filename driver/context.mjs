@@ -12,6 +12,20 @@ export function loadCtx(repoRoot, changeId, { createKey = true } = {}) {
   const evidenceDir = join(owRoot, "evidence", changeId);
   const policyPath = join(owRoot, "policy.json");
   const policy = readJson(policyPath);
+  // Resolve {ow}/{repo} placeholders in the project test argv(s) to absolute
+  // paths — so policy.project.test can point at a framework-shipped wrapper
+  // (e.g. "{ow}/tools/fast-test/run.mjs") that runs from ANY cwd (the worktree
+  // at P4/P5, the main tree at P0/P6). This mirrors codegraph's {ow} convention
+  // (codegraph.mjs) but is applied once here so every station's `test.argv`
+  // consumer gets the resolved form. In-memory only: the on-disk policy keeps
+  // the raw placeholder, so the P0 tree-hash pin is unaffected.
+  const subPlaceholders = (argv) =>
+    Array.isArray(argv) ? argv.map((a) => String(a).replaceAll("{ow}", owRoot).replaceAll("{repo}", repoRoot)) : argv;
+  if (policy?.project) {
+    for (const k of ["test", "test_targeted", "e2e"]) {
+      if (policy.project[k]?.argv) policy.project[k].argv = subPlaceholders(policy.project[k].argv);
+    }
+  }
   const key = createKey ? loadOrCreateKey(repoRoot, changeId) : loadKeyIfPresent(repoRoot, changeId);
   const ledger = key ? new Ledger(join(evidenceDir, "ledger.jsonl"), key) : null;
   return {
