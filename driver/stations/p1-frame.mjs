@@ -17,6 +17,7 @@ import { readJson, writeJson, readTextOr } from "../util.mjs";
 import { lsFilesCapped } from "../worktree.mjs";
 import { validate } from "../validate.mjs";
 import { checkImpactMap } from "./p2-map.mjs";
+import { codeMapSection } from "../codegraph.mjs";
 import { acceptArtifact, normWs, pauseRun, runWindow, writeDigest, writeTrustArtifact } from "./common.mjs";
 
 export async function run(ctx, state) {
@@ -113,6 +114,9 @@ async function runMerged(ctx, state) {
     });
   }
   sections.push({ name: "tracked-files", content: lsFilesCapped(ctx.repoRoot) });
+  // Same code-map the split P2 mapper gets (advisory; null ⇒ today's behavior).
+  const codeMap = codeMapSection(ctx);
+  if (codeMap) sections.push(codeMap);
 
   const label = `p1p2-frame-map-a${state.station_attempt}`;
   const { res, json, problems } = await runWindow(ctx, state, {
@@ -126,6 +130,9 @@ async function runMerged(ctx, state) {
       "This is a MERGED window (small change): do the frame job, then the map job, in one session.",
       `1. Convert the user story at ${state.story_path} into the system-spec (frame brief rules; verbatim user_story_quote per RQ).`,
       "2. Trace every RQ onto this codebase into the impact-map (map brief rules; only real paths — each one is verified).",
+      ...(codeMap
+        ? ["A compiler-derived code-map section is provided — use it to trace RQs to code before opening files; fall back to reading files only where it is silent (e.g. non-TypeScript code)."]
+        : []),
       "Assess baseline trust ONLY for the regions this change touches; estimate risk inputs honestly.",
       'End with ONLY this JSON object: {"system_spec": <system-spec JSON>, "impact_map": <impact-map JSON>}.',
     ].join("\n"),

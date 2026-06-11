@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { Ledger } from "../driver/ledger.mjs";
 import { newKeyHex, canonicalJson, sha256Hex } from "../driver/util.mjs";
-import { buildCodeGraph } from "../driver/codegraph.mjs";
+import { buildCodeGraph, renderCodeMap } from "../driver/codegraph.mjs";
 
 const OW = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(OW, "tools", "codegraph", "fixture");
@@ -78,4 +78,40 @@ test("code-graph: decode is deterministic (byte-stable across rebuilds)", { skip
     sha256Hex(canonicalJson(r2.graph)),
     "same source => byte-identical graph (ledger-chain safe)",
   );
+});
+
+// renderCodeMap is the Phase-1 consumption-side: graph -> compact code-map text
+// injected into the map window. Pure function — no indexer needed, runs always.
+const FAKE_GRAPH = {
+  symbols: [
+    { symbol: "add#", display_name: "add", kind: "function", def: { path: "math.ts", range: [1, 0, 3, 1] }, refs: [{ path: "calc.ts", range: [2, 0, 2, 3] }, { path: "main.ts", range: [5, 0, 5, 3] }] },
+    { symbol: "mul#", display_name: "multiply", kind: "function", def: { path: "math.ts", range: [5, 0, 7, 1] }, refs: [{ path: "calc.ts", range: [3, 0, 3, 8] }] },
+    { symbol: "zonk#", display_name: "zonk", kind: "function", def: { path: "z.ts", range: [0, 0, 1, 1] }, refs: [] },
+  ],
+};
+
+test("renderCodeMap: hubs first, reverse refs, deterministic", () => {
+  const out = renderCodeMap(FAKE_GRAPH, { maxChars: 24000 });
+  // most-referenced first: add (2) before multiply (1) before zonk (0)
+  const order = ["add", "multiply", "zonk"].map((n) => out.indexOf(n));
+  assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], "hubs ordered first");
+  // a real reverse edge surfaces in the rendered line
+  assert.match(out, /add \[function\] math\.ts:1 ← 2 refs: calc\.ts, main\.ts/);
+  assert.match(out, /zonk .*\(no external refs\)/);
+  // self-references (def file) are not counted as reverse edges
+  assert.equal(renderCodeMap(FAKE_GRAPH, { maxChars: 24000 }), out, "deterministic");
+});
+
+test("renderCodeMap: cap keeps hubs, drops the tail with a count", () => {
+  // header (~112 chars) + the top hub fits in 200; the rest is dropped
+  const capped = renderCodeMap(FAKE_GRAPH, { maxChars: 200 });
+  assert.ok(capped.includes("add"), "top hub survives the cap");
+  assert.ok(!capped.includes("zonk"), "least-referenced tail dropped");
+  assert.match(capped, /more symbols omitted/);
+});
+
+test("renderCodeMap: empty / def-less graph degrades to null", () => {
+  assert.equal(renderCodeMap({ symbols: [] }), null);
+  assert.equal(renderCodeMap({ symbols: [{ symbol: "x#", def: null, refs: [] }] }), null);
+  assert.equal(renderCodeMap(null), null);
 });
