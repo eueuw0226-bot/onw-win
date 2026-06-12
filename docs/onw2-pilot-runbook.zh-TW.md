@@ -30,7 +30,7 @@ ONW2 的既定用法是 **`one-n-workflow/` 掛在目標專案根目錄**。對�
 
 ```bash
 # 1) 把框架放進目標 repo 根（排除 evidence/——那是 run 產物）
-#    從本框架 repo 複製：bin driver schemas runtime scripts templates policy.json AGENTS.md
+#    從本框架 repo 複製：bin driver schemas runtime tools scripts templates policy.json AGENTS.md PILOT.md
 #    （specs/docs/legacy 為參考可一併帶；evidence/ 不要帶）
 rsync -a --exclude evidence/ /path/to/one-n-workflow/  <target-repo>/one-n-workflow/
 
@@ -39,7 +39,8 @@ node <target-repo>/one-n-workflow/scripts/install-runtime-entrypoints.mjs --targ
 
 # 3) 把測試指令配成「這個 repo 的」測試指令
 #    編輯 <target-repo>/one-n-workflow/policy.json 的 project.test：
-#    預設 {"argv":["npm","test"],"timeout_ms":180000}；非 node 專案改成你的（pytest / go test …）
+#    預設＝fast 行為套件 {"argv":["node","{ow}/tools/fast-test/run.mjs"],"timeout_ms":300000}（跑 tsc+jest+vitest，全綠才算）；
+#    非 node 專案改成你的測試指令（pytest / go test …），須維持「任一失敗即非零退出」
 ```
 
 關鍵設定事實：
@@ -64,14 +65,14 @@ node one-n-workflow/bin/onw.mjs audit  <change-id>     # 離線跑完整 gate �
 **預期行為**：
 - S/M 軌 **0 人工**，全自動跑完七站落地。
 - **L 軌會在 P3 後停一次**（T2 常設核准）：終端跑 `onw decide <id>`，讀 ≤200 行核准簡報，
-  approve/reject。**這一步必須真人在 TTY**——agent 不能代跑（信任邊界）。保護路徑命中或中途升 L
+  approve/reject。**這一步必須真人在 TTY**——agent 不能代跑（信任邊界；指令 `node one-n-workflow/bin/onw.mjs decide <id>`）。保護路徑命中或中途升 L
   也會停。
 - 任何 T1–T5 暫停都產 `pause-report.md`（≤150 行、可讀可恢復）；`resume` 接回。
 - 落地後：`evidence/<id>/metrics.json`＋`reports/land-report.md`（人事後抽查面）。
 
 ## 成功判準 ＋ pilot 後待辦
 
-**這條 pilot 成功** = run_status `landed`、`onw audit <id>` 全 PASS、land-report 的 RQ verdict 與
+**這條 pilot 成功** = run_status `landed`、`node one-n-workflow/bin/onw.mjs audit <id>` 全 PASS、land-report 的 RQ verdict 與
 diff 合理。
 
 接著（B3 acceptance 收尾）：

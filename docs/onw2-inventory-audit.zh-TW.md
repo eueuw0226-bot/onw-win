@@ -4,6 +4,8 @@
 > 目的：盤出每一站的「輸入 / 輸出 / 經過哪些 gate / 驗證項目與目標 / 用到哪些檔案」，
 > 讓決策者全盤掌握現況後再決定要不要補強。
 
+> **⚠️ 已過時快照（保留作歷史）**：本文件是 `main @ 7ee7907` 當時的盤點。其後 `project.test` 已改為 **fast 行為套件**（`tools/fast-test/run.mjs`：tsc + jest + vitest），**縫 C（信任核心架在型別檢查上）已關閉**；doc/spec-only RQ 也已豁免 FAIL→PASS（driver 旗標 `spec_only`）。下文凡寫「tsc-only／checkpoint 綠＝能編譯／縫 C 未補／補強選項 1 待做」者，皆為當時狀態。現況請見 `README.md`、`PILOT.md`、`docs/onw2-troubleshooting.zh-TW.md`。
+
 ---
 
 ## 0. 全局架構（先建立心智模型）
@@ -22,10 +24,9 @@
 - **五觸發（暫停點）**：T1–T5，見第 3 節。
 - **三軌（S/M/L）**：風險分數決定，**只升不降**，在 P2 / P3 / P4 三個決策點復判。
 
-> ⚠️ **先記住一件事**：目前 `policy.json` 的「測試指令」是
-> `tsc -p src/backend/tsconfig.json --noEmit`（**TypeScript 型別檢查**），不是行為測試套件。
-> 也就是說，下面所有 `PASS→PASS`、`FAIL→PASS`、checkpoint「綠」目前等於「**能編譯/型別過**」，
-> 而非「**測試通過**」。框架本身與測試器無關（`test.argv` 可換），但這個現況直接影響嚴謹度判讀（見第 4 節）。
+> ⚠️ **（已過時，見頂部 banner；現已換 fast 行為套件）** 此盤點**當時** `policy.json` 的「測試指令」是
+> `tsc -p src/backend/tsconfig.json --noEmit`（型別檢查），故當時所有 `PASS→PASS`、`FAIL→PASS`、checkpoint「綠」＝「能編譯/型別過」。
+> **現況：`project.test` 已是 fast 行為套件（tsc+jest+vitest），綠＝編譯＋斷言通過。**
 
 ---
 
@@ -222,12 +223,12 @@ gate 是對「證據 pack」（`driver/gates/pack.mjs`）的**純函數**；任�
 - P3 不驗「每條 acceptance 對映到某 task/test」；P5 只驗「有 ≥1 個 binary_check」，**不驗 binary_checks 是否涵蓋 P1 宣告的那幾條 acceptance**。
 - **結論**：驗收標準在入口硬性、在規劃與驗證的覆蓋率交給 LLM 自由心證。RQ 可宣告 3 條卻只驗 1 條而不被抓。
 
-### 縫 C：信任核心目前架在「型別檢查」上（盤點時新發現）
+### 縫 C：信任核心目前架在「型別檢查」上 — ✅ 已解決（已換 fast 行為套件；見頂部 banner）
 - `policy.json.project.test` = `tsc --noEmit`。所有 PASS→PASS / FAIL→PASS / checkpoint「綠」目前 = **能編譯**，不是行為測試通過。
 - P5 自己的警語「綠 ≠ 正確、59.4% 失敗是測試缺陷」是針對**真測試**設計的；當「測試」其實是型別檢查時，這層保護更弱。
 - **結論**：框架與測試器無關（`test.argv` 可換），但**現況 pilot 設定**讓整個雙不變量的證據力大打折扣。這往往是最高 CP 值的一改（換成真 test runner）。
 
 ### 補強選項（按 CP 值）
-1. **換 `test.argv` 為真測試套件**（縫 C）— 純設定、立刻讓整條信任鏈有牙。
+1. **換 `test.argv` 為真測試套件**（縫 C）— ✅ **已完成**：`project.test` 已是 fast 行為套件（tsc+jest+vitest）。
 2. **acceptance 覆蓋閘**（縫 B）— rq-ledger 增 `acceptance_coverage`，P3 要求每條 acceptance 對映 task/test、P5 要求對映 binary_check，漏即站失敗。純 driver，端到端硬化。
 3. **P0 入口飄移探針**（縫 A）— 新增唯讀 brownfield-conformance 檢查產 `entry-drift.json`；需先決定是阻斷式（T 觸發）還是僅報告式。等於給管線加「審計模式」，工程量最大。
