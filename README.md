@@ -180,6 +180,7 @@ node one-n-workflow/bin/onw.mjs audit <id>     # 離線重跑完整 9 道 gate �
 | `runtime/` | 5 站 brief ＋ 3 探勘卡 |
 | `tools/` | fast-test wrapper、codegraph 索引工具 |
 | `policy.json` | 門檻／權重／保護路徑／測試指令 |
+| `REFERENCE.md` | 完整技術參考（現況，給 AI；PILOT.md 的 how-it-works 深讀來源） |
 | `PILOT.md` | Pilot 操作手冊（agent 驅動變更用；目標專案 CLAUDE.md 以 `@import` 載入） |
 | `driver-tests/` | driver 自測（POSIX 下須全綠） |
 | `specs/v2/` | 正式規格 v2（en 單源＋zh 鏡像） |
@@ -187,6 +188,7 @@ node one-n-workflow/bin/onw.mjs audit <id>     # 離線重跑完整 9 道 gate �
 
 ## 文件
 
+- **完整技術參考（現況，給 AI）**：[`REFERENCE.md`](REFERENCE.md)
 - **Pilot 操作手冊（agent 驅動變更用）**：[`PILOT.md`](PILOT.md)
 - **設計藍圖**：[`docs/onw2-blueprint.zh-TW.md`](docs/onw2-blueprint.zh-TW.md)
 - **操作 runbook**：[`docs/onw2-pilot-runbook.zh-TW.md`](docs/onw2-pilot-runbook.zh-TW.md)

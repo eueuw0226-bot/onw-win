@@ -30,7 +30,7 @@ ONW2 的既定用法是 **`one-n-workflow/` 掛在目標專案根目錄**。對�
 
 ```bash
 # 1) 把框架放進目標 repo 根（排除 evidence/——那是 run 產物）
-#    從本框架 repo 複製：bin driver schemas runtime tools scripts templates policy.json AGENTS.md PILOT.md
+#    從本框架 repo 複製：bin driver schemas runtime tools scripts templates policy.json AGENTS.md PILOT.md REFERENCE.md
 #    （specs/docs/legacy 為參考可一併帶；evidence/ 不要帶）
 rsync -a --exclude evidence/ /path/to/one-n-workflow/  <target-repo>/one-n-workflow/
 
