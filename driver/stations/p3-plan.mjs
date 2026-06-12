@@ -203,6 +203,15 @@ export async function run(ctx, state) {
     if (planRow) {
       row.openspec_refs = planRow.openspec_refs;
       row.plan = { delta_files: planRow.delta_files, task_ids: planRow.task_ids, test_refs: planRow.test_refs };
+      // spec_only: an RQ whose planned tasks are ALL [spec]/[chore] (no [test],
+      // no [impl]) is non-behavioral by construction (e.g. "update api-contract.md")
+      // and cannot produce a FAIL→PASS pair. Driver-computed here from the REAL
+      // tasks.md tags (task_ids were already validated to resolve, above), not an
+      // agent-declared label — so the M/L FAIL→PASS mandate can exempt it without
+      // opening a hole: any [test]/[impl] task ⇒ behavioral ⇒ pair still required.
+      // (Pilot finding: a doc-only RQ permanently stalled P5 with no recourse.)
+      const planTasks = tasks.filter((t) => planRow.task_ids.includes(t.id));
+      row.spec_only = planTasks.length > 0 && !planTasks.some((t) => t.tag === "test" || t.tag === "impl");
     }
     const deferral = json.deferrals.find((d) => d.rq_id === row.rq_id);
     if (deferral) {

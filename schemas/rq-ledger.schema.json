@@ -20,6 +20,7 @@
             },
             "required": ["delta_files", "task_ids", "test_refs"]
           },
+          "spec_only": { "type": "boolean" },
           "implemented": {
             "type": "object",
             "properties": {

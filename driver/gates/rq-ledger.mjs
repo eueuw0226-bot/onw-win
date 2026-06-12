@@ -81,14 +81,21 @@ export function run(pack) {
     if (pack.protocol >= 3) {
       const track = lastTrack(pack);
       if (track === "M" || track === "L") {
-        const noPairs = active.filter((r) => !(r.implemented?.fail_to_pass?.length));
+        // spec/doc-only RQs (driver-flagged at P3: all [spec]/[chore] tasks, no
+        // [test]/[impl]) are non-behavioral and exempt — they cannot carry a
+        // FAIL→PASS pair by construction. The flag is driver-written into the
+        // hash-verified artifact (not agent-gameable post-hoc); absent ⇒
+        // behavioral ⇒ pair required. The exemption is narrow: spec-only rows
+        // still face implemented-stage-complete, verified-stage, and grill.
+        const noPairs = active.filter((r) => !r.spec_only && !(r.implemented?.fail_to_pass?.length));
+        const exempt = active.filter((r) => r.spec_only && !(r.implemented?.fail_to_pass?.length));
         check(
           checks,
           "fail-to-pass-pairs-present",
           noPairs.length === 0,
           noPairs.length
             ? `${track}-track rows without a FAIL→PASS pair: ${noPairs.map((r) => r.rq_id).join(", ")}`
-            : "every active row carries a pair",
+            : `every behavioral row carries a pair${exempt.length ? ` (${exempt.length} spec-only exempt: ${exempt.map((r) => r.rq_id).join(", ")})` : ""}`,
         );
       } else {
         skip(checks, "fail-to-pass-pairs-present", `track ${track ?? "unknown"} — FAIL→PASS is best-effort off M/L`);

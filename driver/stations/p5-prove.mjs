@@ -101,8 +101,15 @@ export async function run(ctx, state) {
       evidenceGaps.push(`${row.rq_id}: no checkpoint run ids`);
     }
     if (!row.implemented.fail_to_pass.length) {
-      evidenceGaps.push(`${row.rq_id}: no FAIL→PASS pair (weak invariant)`);
-      noPairRqs.push(row.rq_id);
+      // spec/doc-only RQs (driver-flagged at P3: all [spec]/[chore] tasks) are
+      // non-behavioral and exempt from the M/L FAIL→PASS mandate — they cannot
+      // produce a pair by construction. Absent flag ⇒ behavioral ⇒ still counted.
+      if (row.spec_only) {
+        evidenceGaps.push(`${row.rq_id}: no FAIL→PASS pair (spec-only RQ — exempt)`);
+      } else {
+        evidenceGaps.push(`${row.rq_id}: no FAIL→PASS pair (weak invariant)`);
+        noPairRqs.push(row.rq_id);
+      }
     }
   }
   if (evidenceGaps.some((g) => g.includes("no checkpoint run ids"))) {
