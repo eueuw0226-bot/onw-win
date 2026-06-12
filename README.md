@@ -61,18 +61,15 @@ T3 問題卡關／T4 竄改嫌疑／T5 低信心）。
 - [`openspec`](https://github.com/Fission-AI/OpenSpec) CLI（v1.4+）
 - **平台**：macOS／Linux／**原生 Windows 皆可**（Windows 移植已驗證落地）
 
-### 1) 掛進目標專案
+### 1) 掛進目標專案（首次，每專案一次）
 
-掛載前提（**特別是接 0-1 workflow 產物**）：
+1. 把 `one-n-workflow/`（含其 `.gitignore`、**不含** `.git/`）複製進目標 repo 根；資料夾名必須剛好是 `one-n-workflow/`（掛載路徑寫死）。
+2. 主樹 `npm install`（含 `src/backend`、`src/frontend` 若有）—— P4 在 worktree 內以 junction 接主樹 `node_modules`。
+3. `git commit`，讓工作樹乾淨（`onw start` 要求乾淨樹；框架自帶 `.gitignore` 會擋掉之後的 `evidence/`、`.onw/`，下一條變更仍乾淨）。
+4. （建議）在目標 `CLAUDE.md` 接上 `@one-n-workflow/PILOT.md`（見下方「目標專案的 CLAUDE.md」），Pilot 即每次自動知道流程。
 
-1. **目標 repo 的 git tree 要乾淨**（driver 起跑會檢查）。
-2. **主樹先 `npm install`**（含 `src/backend`、`src/frontend` 若有）—— P4 在 git worktree 內 build，會把主樹的 `node_modules` 以 junction 接進去，所以主樹必須先有依賴。
-3. **資料夾名必須剛好是 `one-n-workflow/`**，放在目標 repo 根目錄（掛載路徑寫死）。
-
-```bash
-# 複製本 repo 到目標根，命名為 one-n-workflow/（git clone 或直接複製資料夾）
-git clone https://github.com/eueuw0226-bot/onw-win.git <目標專案>/one-n-workflow
-```
+> 用 `git clone` 取得框架也行，但 clone 後要先刪掉 `one-n-workflow/.git/` 再 commit，否則它會成為內嵌 repo。
+> 給 AI 的完整首次設定在 `one-n-workflow/REFERENCE.md`（§ First-time setup）。
 
 `policy.json` 的 `project.test` = **fast 真套件**（`tools/fast-test/run.mjs`：依序跑 backend prisma generate → 雙 tsc → jest → vitest，缺哪層自動跳過、**全綠才 exit 0**）。掛上專案後**先手動驗一次基線全綠**（見下方「使用流程」步驟 3）。如需改回「只做型別檢查」模式，見 `policy.json` 內 `project.test.$comment`。
 
@@ -130,10 +127,7 @@ openspec --version       # 需 v1.4+（P3 validate / P6 archive）
 ```
 
 ### 步驟 1 — 掛載框架
-把本 repo 複製進目標根、命名**剛好** `one-n-workflow/`（掛載路徑寫死）：
-```bash
-git clone <repo-url> <目標專案>/one-n-workflow
-```
+把 `one-n-workflow/`（含 `.gitignore`、**不含** `.git/`）複製進目標根，命名**剛好** `one-n-workflow/`（掛載路徑寫死），然後 `git commit` 讓工作樹乾淨。
 
 ### 步驟 2 — 安裝執行環境
 ONW2 在 worktree 內以 junction 共用主樹依賴，所以**主樹必須先裝好**：
