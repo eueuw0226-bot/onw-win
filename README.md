@@ -8,9 +8,9 @@
 （OpenSpec、spec-kit、AWS Kiro、BMAD）最大的差異：**編排權在確定性程式、不在 LLM**，而且是目前
 唯一把「風險評分式自動續行」做進 SDD 工作流的設計。
 
-- ✅ **原生 Windows 跑通**：spawn `.cmd` shim／worktree 佈建（node_modules junction＋tracked dist skip-worktree）／CRLF／atomic-write rename 四項移植修復
-- ✅ **真實 0-1 產物 pilot 落地**：一條 public health endpoint 變更 P0→P6 完整 merge（4 RQ pass、FAIL→PASS、prove 0.93、證據鏈 HMAC-OK）
-- ✅ B0–B3 離線建構完成、兩輪對抗式評審（grill）修正；spec-parity 8 對 en/zh 同步
+- ✅ **原生 Windows 支援**：`.cmd` shim spawn／worktree 佈建（node_modules junction＋tracked dist skip-worktree）／CRLF／atomic-write rename
+- ✅ **跨平台**：macOS／Linux／原生 Windows
+- ✅ **spec-parity**：正式規格 v2 en/zh 同步（en 單源＋zh 鏡像）
 
 ---
 
@@ -65,16 +65,16 @@ T3 問題卡關／T4 竄改嫌疑／T5 低信心）。
 
 掛載前提（**特別是接 0-1 workflow 產物**）：
 
-1. **目標 repo 的 git tree 要乾淨** —— driver 起跑會檢查，髒樹會被擋下。
+1. **目標 repo 的 git tree 要乾淨**（driver 起跑會檢查）。
 2. **主樹先 `npm install`**（含 `src/backend`、`src/frontend` 若有）—— P4 在 git worktree 內 build，會把主樹的 `node_modules` 以 junction 接進去，所以主樹必須先有依賴。
-3. **資料夾名必須剛好是 `one-n-workflow/`**，放在目標 repo 根目錄（掛載路徑寫死，改名會找不到）。
+3. **資料夾名必須剛好是 `one-n-workflow/`**，放在目標 repo 根目錄（掛載路徑寫死）。
 
 ```bash
 # 複製本 repo 到目標根，命名為 one-n-workflow/（git clone 或直接複製資料夾）
 git clone https://github.com/eueuw0226-bot/onw-win.git <目標專案>/one-n-workflow
 ```
 
-`policy.json` 的 `project.test` = **fast 真套件**（`tools/fast-test/run.mjs`：依序跑 backend prisma generate → 雙 tsc → jest → vitest，缺哪層自動跳過、**全綠才 exit 0**）。掛上專案後**務必先手動驗一次基線全綠**（見下方「使用流程」步驟 3），否則 P0 會因紅基線停機（T1）。要回到「只做型別檢查」模式，照 `policy.json` 內 `project.test.$comment` 的 rollback 指令改回即可。
+`policy.json` 的 `project.test` = **fast 真套件**（`tools/fast-test/run.mjs`：依序跑 backend prisma generate → 雙 tsc → jest → vitest，缺哪層自動跳過、**全綠才 exit 0**）。掛上專案後**先手動驗一次基線全綠**（見下方「使用流程」步驟 3）。如需改回「只做型別檢查」模式，見 `policy.json` 內 `project.test.$comment`。
 
 ### 2) 跑一條變更（從目標專案根目錄）
 
@@ -101,7 +101,7 @@ node one-n-workflow/bin/onw.mjs start <change-id> --story change-requests/<story
 node --test driver-tests/*.test.mjs   # POSIX 下全綠（含 tamper fixtures）
 ```
 
-> **Windows 注意**：`driver-tests/` 的自測帶 POSIX 假設（shebang stub binary、路徑助手），在 Windows 上會顯示部分失敗——**那是測試 harness 的假設，不是 driver bug**（production 的 `onw start` 路徑不走這些）。Windows 上真正的健康證明是「跑一條真實變更落地」，pilot 已驗證 P0→P6。
+> `driver-tests/` 的自測在 **POSIX** 環境執行；Windows 上以「跑一條真實變更落地」作為健康證明。
 
 ---
 
@@ -136,10 +136,10 @@ P0 要求基線在 `project.test` 上 **100% 綠**，先手動驗一次：
 ```bash
 node one-n-workflow/tools/fast-test/run.mjs   # 末行須為：[fast-test] overall: PASS
 ```
-紅就先修綠或隔離 flaky 測試——否則 `onw start` 會卡在 P0（紅基線 → T1）。
+紅就先修綠或隔離 flaky 測試（基線綠才能起跑）。
 
 ### 步驟 4 — 寫 story、確認 git 乾淨
-- `git status` 必須**乾淨**（髒樹會被啟動把關擋下）。
+- `git status` 必須**乾淨**。
 - 寫一條 user story：**≤30 行 → 走 S 經濟軌**（P1+P2 合窗、最快驗完整鏈）；>30 行 → split（較完整）。
 
 ### 步驟 5 — 起跑
