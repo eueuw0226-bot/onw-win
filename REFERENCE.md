@@ -122,3 +122,36 @@ All commands: `node one-n-workflow/bin/onw.mjs <sub>` from the project root.
 - The baseline is green on `project.test`.
 - `openspec` ≥ 1.4; `codex` (or `claude`) is logged in.
 - For e2e: Playwright browser binaries installed, and a database running and seeded.
+
+## First-time setup (per target, once)
+
+The Pilot can perform or guide these; read this section on demand when setting up a target or answering a setup question.
+
+1. **Mount** — copy `one-n-workflow/` (with its bundled `.gitignore`, without its `.git/`) and the change-request file into the target repo root, then `git commit`. `onw start` requires a clean tree; the bundled `.gitignore` keeps `evidence/` and `.onw/` out, so later runs stay clean.
+2. **Prereqs** — `npm install` in the main tree (root / `src/backend` / `src/frontend`); `openspec` ≥ 1.4; `codex` (or `claude`) logged in; for e2e, `npx playwright install` and a running, seeded database.
+3. **Wire CLAUDE.md (recommended)** — so the Pilot auto-loads `PILOT.md` every session. Add this block at the top of the target's root `CLAUDE.md`; the `@…` line must be a bare line (not inside a code block); create the file if absent, prepend if present:
+
+   ~~~
+   # Change workflow: ONW2 (read first on any change request)
+
+   All code changes to this project go through the ONW2 workflow.
+   (Content below describing how this project was originally built is historical
+   context, not the change process.)
+
+   On a change request, follow `one-n-workflow/PILOT.md` (imported below).
+
+   Rules:
+   - Invoke commands as `node one-n-workflow/bin/onw.mjs <sub>` (project root).
+   - `onw decide` is run by the user in their own terminal; hand them the command.
+   - Do not edit `one-n-workflow/**` or `policy.json` while a run is in progress.
+
+   @one-n-workflow/PILOT.md
+   ~~~
+
+   Without this, the per-run kickoff prompt must name the manual explicitly.
+
+### Standard kickoff prompt
+
+The user opens a Claude Code window and gives one prompt (name the manual if `CLAUDE.md` does not yet import it):
+
+> Read `one-n-workflow/PILOT.md`, then drive my change through ONW2 to land. Change-request: `<path>`. change-id: `<id>`. Run the preflight first; when a pause needs a human decision, give me the exact `onw decide` command to run in my own terminal, and continue with `resume` after I confirm.

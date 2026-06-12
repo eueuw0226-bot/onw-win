@@ -101,18 +101,6 @@ node one-n-workflow/bin/onw.mjs audit  <id>     # offline rerun of the 9-gate ba
 
 ---
 
-## Appendix: make the target project load this manual every session
+## Appendix: first-time setup (read on demand)
 
-Add a block at the top of the target project's root `CLAUDE.md` and import this manual so it is in context every session:
-
-```
-@one-n-workflow/PILOT.md
-```
-
-The path is relative to the `CLAUDE.md` that contains it (the project root), and the `@…` line must be a bare line, not inside a code block. If the project has no `CLAUDE.md`, create one; if it has one, prepend the ONW block at the very top. Confirm `one-n-workflow/PILOT.md` is present in the target.
-
-## Appendix: standard kickoff prompt
-
-The user copies `one-n-workflow/` and the change-request file into the target repo root, commits, opens a Claude Code window, and gives one prompt. If the project's `CLAUDE.md` does not already import this manual, the prompt names it explicitly:
-
-> Read `one-n-workflow/PILOT.md`, then drive my change through ONW2 to land. Change-request: `<path>`. change-id: `<id>`. Run the preflight first; when a pause needs a human decision, give me the exact `onw decide` command to run in my own terminal, and continue with `resume` after I confirm.
+Mounting a target, wiring the `@one-n-workflow/PILOT.md` import into its `CLAUDE.md`, machine prereqs, and the standard kickoff prompt are documented in `one-n-workflow/REFERENCE.md` (§ First-time setup). If the user asks for setup help, or the mount / CLAUDE.md import is not yet in place, read that section and guide them — these details are not kept loaded here.
