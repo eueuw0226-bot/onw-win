@@ -1,8 +1,7 @@
 # ONW2 Pilot Operating Manual
 
 > For the agent (= **Pilot**) opened in a target project and asked to run a change through ONW2.
-> **Read this manual to drive the run; you do not need to read `driver/`.** Deeper detail if needed:
-> `one-n-workflow/README.md`, `one-n-workflow/docs/onw2-troubleshooting.zh-TW.md`.
+> **Read this manual to drive the run; you do not need to read `driver/`.** For setup and the full overview, see `one-n-workflow/README.md`.
 
 ---
 

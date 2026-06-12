@@ -82,7 +82,7 @@ git clone https://github.com/eueuw0226-bot/onw-win.git <目標專案>/one-n-work
 cd <目標專案>
 node one-n-workflow/bin/onw.mjs start <change-id> --story change-requests/<story>.md
 # 小/中變更：全自動落地
-# 大軌：P3 後暫停 → onw decide <id>（核准）→ onw resume <id>
+# 大軌：P3 後暫停 → node one-n-workflow/bin/onw.mjs decide <id>（核准）→ … resume <id>
 ```
 
 | 指令 | 用途 |
@@ -93,10 +93,12 @@ node one-n-workflow/bin/onw.mjs start <change-id> --story change-requests/<story
 | `onw resume <id>` | 暫停/崩潰後續跑 |
 | `onw audit <id>` | 離線重跑完整 gate 電池 |
 
+> 上表為簡寫；**實際執行一律 `node one-n-workflow/bin/onw.mjs <sub>`，無全域 `onw` 指令**。`decide` 須真人在 TTY。
+
 ### 3) 驗證框架健康
 
 ```bash
-node --test driver-tests/*.test.mjs   # POSIX 下 77 pass
+node --test driver-tests/*.test.mjs   # POSIX 下全綠（含 tamper fixtures）
 ```
 
 > **Windows 注意**：`driver-tests/` 的自測帶 POSIX 假設（shebang stub binary、路徑助手），在 Windows 上會顯示部分失敗——**那是測試 harness 的假設，不是 driver bug**（production 的 `onw start` 路徑不走這些）。Windows 上真正的健康證明是「跑一條真實變更落地」，pilot 已驗證 P0→P6。
@@ -176,13 +178,16 @@ node one-n-workflow/bin/onw.mjs audit <id>     # 離線重跑完整 9 道 gate �
 | `driver/` | 狀態機、recorder、ledger、risk、gates、adapters |
 | `schemas/` | 各工件 JSON schema |
 | `runtime/` | 5 站 brief ＋ 3 探勘卡 |
+| `tools/` | fast-test wrapper、codegraph 索引工具 |
 | `policy.json` | 門檻／權重／保護路徑／測試指令 |
-| `driver-tests/` | 77 個測試 |
+| `PILOT.md` | Pilot 操作手冊（agent 驅動變更用；目標專案 CLAUDE.md 以 `@import` 載入） |
+| `driver-tests/` | driver 自測（POSIX 下須全綠） |
 | `specs/v2/` | 正式規格 v2（en 單源＋zh 鏡像） |
 | `docs/` | 設計藍圖、runbook、研究摘要等 |
 
 ## 文件
 
+- **Pilot 操作手冊（agent 驅動變更用）**：[`PILOT.md`](PILOT.md)
 - **設計藍圖**：[`docs/onw2-blueprint.zh-TW.md`](docs/onw2-blueprint.zh-TW.md)
 - **操作 runbook**：[`docs/onw2-pilot-runbook.zh-TW.md`](docs/onw2-pilot-runbook.zh-TW.md)
 - **研究依據**：[`docs/research-digest-sdd-automation.zh-TW.md`](docs/research-digest-sdd-automation.zh-TW.md)
