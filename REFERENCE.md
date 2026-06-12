@@ -155,3 +155,59 @@ The Pilot can perform or guide these; read this section on demand when setting u
 The user opens a Claude Code window and gives one prompt (name the manual if `CLAUDE.md` does not yet import it):
 
 > Read `one-n-workflow/PILOT.md`, then drive my change through ONW2 to land. Change-request: `<path>`. change-id: `<id>`. Run the preflight first; when a pause needs a human decision, give me the exact `onw decide` command to run in my own terminal, and continue with `resume` after I confirm.
+
+## Run report
+
+After every run ends — whether it **landed** or **stopped/aborted** — write a one-page run report to `onw-runs/<change-id>.md` (version-controlled, target repo root) in **Traditional Chinese (zh-TW)**. Source every field from evidence (`status`, ledger, `metrics.json`, `rq-ledger`, `prove-report`, `land-report.md` if present, git) — do not fabricate. Always produce one (this is the only record when a run does not land).
+
+**Landed — concise.** The driver's `land-report.md` already holds the full RQ table / diff / decision trail; point to it, do not re-copy:
+
+```md
+# ONW 執行報告 — <id>
+
+- 結果：✅ 已落地（merge <sha>）
+- 軌道：<S/M/L> ｜ story：<標題或路徑> ｜ 日期：<date>
+- 一句話：<這次交付了什麼>
+
+## 關鍵交付
+- <每條 RQ／功能一句話>
+
+## 驗證
+- RQ <n> 全 pass（信心 <範圍>）｜ FAIL→PASS <n> 對 ｜ 9 道 gate 全綠 ｜ e2e：<綠／未跑／blocked>
+
+## 詳情與證據
+- 完整報告：one-n-workflow/evidence/<id>/reports/land-report.md
+- 重稽：node one-n-workflow/bin/onw.mjs audit <id>
+- metrics：one-n-workflow/evidence/<id>/metrics.json
+```
+
+**Not landed — complete.** No `land-report.md` exists for these, so this report is the record:
+
+```md
+# ONW 執行報告 — <id>
+
+- 結果：⏸ 停在 <station>／<Txx>（或 ✗ 已放棄）
+- 軌道：<S/M/L> ｜ story：<標題或路徑> ｜ 日期：<date>
+- 一句話：<發生了什麼>
+
+## 走到哪
+- 完成的站：P0…P<x> ｜ 停在：<station>，觸發 <Txx>（<kind>）
+
+## 為什麼停（根因）
+- <取自 pause-report／紅 log／prove-report>
+
+## 已完成、沒白做的
+- 實作在分支 `change/<id>`：<檔數 +新增 −刪除>（在 worktree，未落地）
+- RQ 進度：<n> 已驗 ／ <n> 缺 FAIL→PASS ／ <n> 延後
+
+## 還欠什麼
+- <缺口，例：RQ-22 純文件無法 FAIL→PASS／基線 13 測試紅／…>
+
+## 怎麼繼續
+- <可執行步驟，例：修 X → commit → 用新 change-id 重跑；或 `onw resume <id>` 若可恢復；或先 `onw decide <id>`>
+
+## 證據指引
+- status：node one-n-workflow/bin/onw.mjs status <id>
+- pause-report：one-n-workflow/evidence/<id>/reports/pause-report.md
+- ledger / runs / metrics：one-n-workflow/evidence/<id>/
+```
