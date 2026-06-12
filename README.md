@@ -109,6 +109,19 @@ node --test driver-tests/*.test.mjs   # POSIX 下全綠（含 tamper fixtures）
 
 > 從「掛上一個專案」到「一條變更落地」的完整操作順序。除步驟 1 外，指令都從**目標專案根目錄**執行。
 
+### Pilot 驅動（建議起手式）
+
+最省事的用法：讓目標專案裡的 Claude Code 窗（= **Pilot**）幫你跑。
+
+1. 把 `one-n-workflow/`（含其 `.gitignore`、**不含** `.git/`）與**當次需求書**複製進目標 repo 根。
+2. `git add -A && git commit`（讓工作樹乾淨——`onw start` 要求乾淨樹；框架自帶 `.gitignore` 會擋掉之後的 `evidence/`、`.onw/`，所以下一條變更仍乾淨）。
+3. 開 Claude Code 窗，貼這句**起手 prompt**：
+   > 讀 `one-n-workflow/PILOT.md`，用 ONW2 把我這條變更跑到落地。需求書在 `<路徑>`，change-id 用 `<id>`。先跑 preflight；遇到需要我決策的暫停，把我該在自己終端機跑的 `onw decide` 指令給我，我核准後你再 `resume`。
+4. Pilot 自動：preflight（git／deps／基線／前置）→ `onw start` → 監看 P0–P6。**S/M 無觸發 → 跑到落地**；**L 軌／觸發 → Pilot 暫停解釋，你在終端機 `onw decide` → Pilot `resume`**。
+
+> 若先在目標 `CLAUDE.md` 接上 `@one-n-workflow/PILOT.md`（見下方「目標專案的 CLAUDE.md」），起手 prompt 連「讀 PILOT.md」都可省。
+> 下方步驟 0–7 是這條流程的細節拆解（Pilot 會代你執行大部分）。
+
 ### 步驟 0 — 確認機器前置
 ```bash
 node -v                  # Node 18+
@@ -167,6 +180,33 @@ node one-n-workflow/bin/onw.mjs audit <id>     # 離線重跑完整 9 道 gate �
 | --- | --- | --- | --- |
 | **fast 真套件** | `project.test`（雙 tsc + jest + vitest） | P0 基線 · P4 每 checkpoint · P5 · P6 | **行為測試，全綠才算數（gating）**——讓 FAIL→PASS 證明「功能會動」而非「能編譯」 |
 | **e2e** | `project.e2e`（Playwright） | P5（M/L 軌、fast 綠之後） | **advisory**：記證據、不擋路、不吃紅額度、retries 吸抖動。穩定後再升 gating |
+
+---
+
+## 目標專案的 CLAUDE.md（讓 Pilot 一直記得）
+
+Claude Code 每次開窗會自動讀目標 repo 根的 `CLAUDE.md`。在它**最上方**放一段、並用 import 把手冊拉進來，Pilot 就**每次都自動知道流程**（連起手 prompt 的「讀 PILOT.md」都可省）：
+
+```markdown
+# Change workflow: ONW2 (read first on any change request)
+
+All code changes to this project go through the ONW2 workflow.
+(Any content below describing how this project was originally built is historical
+context, not the change process.)
+
+On a change request, follow `one-n-workflow/PILOT.md` (imported below).
+
+Rules:
+- Invoke commands as `node one-n-workflow/bin/onw.mjs <sub>` (project root).
+- `onw decide` is run by the user in their own terminal; hand them the command.
+- Do not edit `one-n-workflow/**` or `policy.json` while a run is in progress.
+
+@one-n-workflow/PILOT.md
+```
+
+- 最後一行 `@one-n-workflow/PILOT.md` 是 Claude Code 的 import 語法：**必須是獨立一行、不能包在程式碼框內**（上面框只是展示用；實際貼進 `CLAUDE.md` 時它是純文字一行）。路徑相對於 `CLAUDE.md` 所在的專案根。
+- **沒有 `CLAUDE.md`** → 新建一個貼上。**已有**（例如 0-1 產物附帶的）→ 把這段**前置到最上方**，原內容留在下面。
+- 確認 `one-n-workflow/PILOT.md` 已在目標裡（隨框架複製）。import 指向不存在的檔＝不載入。
 
 ---
 
