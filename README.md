@@ -117,7 +117,7 @@ openspec --version       # 需 v1.4+（P3 validate / P6 archive）
 ```
 
 ### 步驟 1 — 掛載框架
-把本 repo 複製進目標根、命名**剛好** `one-n-workflow/`（掛載路徑寫死，改名會找不到）：
+把本 repo 複製進目標根、命名**剛好** `one-n-workflow/`（掛載路徑寫死）：
 ```bash
 git clone <repo-url> <目標專案>/one-n-workflow
 ```
