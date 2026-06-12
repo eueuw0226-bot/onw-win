@@ -19,12 +19,13 @@
 - While a run is in progress, do not edit `one-n-workflow/**` or `policy.json`. Land framework changes only between runs.
 - Drive the run from this manual; do not read `driver/` to re-derive the flow.
 
-## 2. Preflight (before `start`)
+## 2. Preflight (run these before `start`, in order)
 
-1. Get from the user: the **change-id** and the **story file path**.
-2. **Baseline is green**: run `node one-n-workflow/tools/fast-test/run.mjs` and confirm the last line reads `overall: PASS`. If it is not green, fix the failing tests first — manually, as routine maintenance, not via ONW — then start.
-3. **Git tree is clean**: confirm `git status` is clean.
-4. Machine prereqs present: `openspec` ≥ 1.4 and `codex` (or `claude`) logged in; for e2e also run `npx playwright install` and have PostgreSQL running and seeded.
+1. Get from the user: the **change-id** and the **story (change-request) file path**.
+2. **Clean git tree** — `git status` must be clean. If the freshly copied `one-n-workflow/` and the change-request file are untracked, ask the user to commit them first (the framework's bundled `.gitignore` keeps `evidence/` and `.onw/` out, so later runs stay clean). Do not start on a dirty tree.
+3. **Dependencies** — if `node_modules` is missing in the main tree (root / `src/backend` / `src/frontend`), run `npm install` there (P4 junctions these into the worktree).
+4. **Baseline is green** — run `node one-n-workflow/tools/fast-test/run.mjs`; the last line must read `overall: PASS`. If it is red, the failing tests are baseline maintenance: fix them (or hand the list to the user) and get to green before starting. Do not start on a red baseline.
+5. **Machine prereqs** — check `openspec --version` (≥ 1.4) and that `codex` (or `claude`) is logged in; for e2e also `npx playwright install` and a running, seeded database. Report anything missing to the user — you cannot log in or start services for them.
 
 ## 3. Start
 
@@ -109,3 +110,9 @@ Add a block at the top of the target project's root `CLAUDE.md` and import this 
 ```
 
 The path is relative to the `CLAUDE.md` that contains it (the project root), and the `@…` line must be a bare line, not inside a code block. If the project has no `CLAUDE.md`, create one; if it has one, prepend the ONW block at the very top. Confirm `one-n-workflow/PILOT.md` is present in the target.
+
+## Appendix: standard kickoff prompt
+
+The user copies `one-n-workflow/` and the change-request file into the target repo root, commits, opens a Claude Code window, and gives one prompt. If the project's `CLAUDE.md` does not already import this manual, the prompt names it explicitly:
+
+> Read `one-n-workflow/PILOT.md`, then drive my change through ONW2 to land. Change-request: `<path>`. change-id: `<id>`. Run the preflight first; when a pause needs a human decision, give me the exact `onw decide` command to run in my own terminal, and continue with `resume` after I confirm.
