@@ -70,6 +70,10 @@ test("worktree create/reuse, guard, commit, merge", () => {
   const again = createWorktree(root, "demo-change");
   assert.equal(again.reused, true);
   assert.equal(again.path, wt.path);
+  // base_sha must survive resume as the ORIGINAL branch point, not the
+  // post-commit tip. Regression (Fix E): a worktree-cwd merge-base drifted it
+  // forward every resume, hiding earlier task commits from the P5/P6 diffs.
+  assert.equal(again.base_sha, wt.base_sha);
 
   // merge back in main tree
   const merge = mergeChangeBranch(root, "demo-change", "onw(p6): land demo-change");

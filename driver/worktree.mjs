@@ -58,7 +58,13 @@ export function createWorktree(repoRoot, changeId, baseRef = "HEAD") {
     if (head !== branch) {
       throw new Error(`worktree exists at ${path} but is on "${head}", expected "${branch}"`);
     }
-    const baseSha = git(path, "merge-base", branch, baseRef).trim();
+    // base_sha must be the ORIGINAL branch point, not the current tip. Running
+    // merge-base from the worktree resolves baseRef ("HEAD") to the branch tip,
+    // so every resume drifted base_sha forward to the latest commit — hiding
+    // earlier task commits from the P5 diff/testsTouched (false 0.79 T5) and
+    // under-reporting the P6 proven diff. Resolve it from the MAIN tree (HEAD =
+    // the unmoved baseline) so it returns the true divergence point. (pilot fix)
+    const baseSha = git(repoRoot, "merge-base", branch, baseRef).trim();
     return { path, branch, base_sha: baseSha, reused: true };
   }
   const baseSha = git(repoRoot, "rev-parse", baseRef).trim();
