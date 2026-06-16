@@ -6,7 +6,7 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { recordRun } from "../recorder.mjs";
-import { readJson, writeJson } from "../util.mjs";
+import { readJson, writeJson, isTestFile } from "../util.mjs";
 import { diffVsBase, diffShaVsBase, diffTextVsBase } from "../worktree.mjs";
 import { verifyChain } from "../ledger.mjs";
 import { buildPrompt, loadBrief } from "../manifest.mjs";
@@ -129,7 +129,7 @@ export async function run(ctx, state) {
   }
 
   const diff = diffVsBase(wt.path, wt.base_sha);
-  const testsTouched = diff.files.filter((f) => f.path.startsWith("tests/")).length;
+  const testsTouched = diff.files.filter((f) => isTestFile(f.path)).length;
 
   // --- blind semantic window: budgeted injection (B2 配給; G7: ≤400 行) ----
   // The prover gets a compact dossier, not raw artifacts: story quotes +

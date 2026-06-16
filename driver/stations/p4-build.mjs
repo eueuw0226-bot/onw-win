@@ -14,7 +14,7 @@
 import { join } from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
 import { recordRun, tail } from "../recorder.mjs";
-import { readJson, writeJson, atomicWriteFile, ensureDir } from "../util.mjs";
+import { readJson, writeJson, atomicWriteFile, ensureDir, isTestFile } from "../util.mjs";
 import {
   createWorktree,
   provisionWorktree,
@@ -442,8 +442,8 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
   // commit, so its done-ness stays backed by a run_id; impl/test/spec tasks
   // still must produce changes. Trust is unweakened: an under-implemented RQ
   // has no FAIL→PASS evidence and fails the M/L hard gate regardless.
-  if (task.tag === "test" && !files.some((f) => f.path.startsWith("tests/"))) {
-    return { redFeedback: "this is a [test] task but no files under tests/ changed — write the tests" };
+  if (task.tag === "test" && !files.some((f) => isTestFile(f.path))) {
+    return { redFeedback: "this is a [test] task but no test files changed — write the tests (tests/, e2e/, __tests__/, or a *.spec.*/*.test.* file)" };
   }
 
   return { report };

@@ -15,7 +15,7 @@ import { join, dirname } from "node:path";
 
 import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
-import { canonicalJson, sha256Hex, writeJson } from "../driver/util.mjs";
+import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
 
 const ID = "demo-change";
@@ -477,4 +477,23 @@ test("adversarial: FAIL→PASS pair with inverted temporal order is caught", () 
   ctx.ledger.append("artifact_accept", { station: "p5", artifact: "rq-ledger", path: ctx.paths.rqLedger, sha256: sha256Hex(canonicalJson(tampered)), usage: null, window_log: null });
   const result = audit(ctx);
   assert.ok(failing(result, "run-citations").includes("fail-to-pass-pairs-honest"), renderBattery(result));
+});
+
+// Fix C — isTestFile recognizes co-located layouts, not just top-level tests/.
+test("regression (Fix C): isTestFile recognizes co-located tests, not just top-level tests/", () => {
+  // RMS co-located conventions
+  assert.equal(isTestFile("src/backend/src/modules/notification/notification.service.spec.ts"), true);
+  assert.equal(isTestFile("src/frontend/src/features/notification/__tests__/NotificationListPage.test.tsx"), true);
+  assert.equal(isTestFile("e2e/tests/f007-notification.spec.ts"), true);
+  assert.equal(isTestFile("src/backend/src/modules/notification/tests/notification-delete.service.spec.ts"), true);
+  // top-level layout still recognized (back-compat with pre-fix projects)
+  assert.equal(isTestFile("tests/backend/notification-delete.service.spec.ts"), true);
+  assert.equal(isTestFile("tests/calc.test.mjs"), true);
+  // win32 backslash paths normalized
+  assert.equal(isTestFile("src\\backend\\foo.service.spec.ts"), true);
+  // non-test source / docs must NOT be misclassified
+  assert.equal(isTestFile("src/backend/src/modules/notification/notification.service.ts"), false);
+  assert.equal(isTestFile("specs/api-contract.md"), false);
+  assert.equal(isTestFile("src/frontend/src/features/latest/Latest.tsx"), false); // "latest" must not match "test"
+  assert.equal(isTestFile("README.md"), false);
 });
