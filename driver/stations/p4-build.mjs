@@ -506,6 +506,16 @@ function bumpRed(ctx, state, feedback) {
   return { paused: false };
 }
 
+// A [test] task is red-by-design under test-first (it carries the FAIL leg), so
+// a green-only file-attribution rule would never record its committed test
+// files — yet that test file IS the deliverable for a test-only RQ (one whose
+// plan maps solely to [test] tasks). Record files when the checkpoint is green
+// OR the task is a [test] task. Failed [impl] attempts (red, non-test) are still
+// excluded, so junk from a discarded attempt never enters implemented.files.
+export function recordsImplementedFiles({ greenFiles, tag }) {
+  return Boolean(greenFiles) || tag === "test";
+}
+
 function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
   // driver-owned checkbox (K10): progress is driven by the green checkpoint
   const md = readFileSync(tasksPath, "utf8");
@@ -531,7 +541,7 @@ function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
   for (const row of rqLedger.rows) {
     if (row.plan.task_ids.includes(task.id)) {
       row.implemented.checkpoint_run_ids.push(cp.run_id);
-      if (greenFiles) {
+      if (recordsImplementedFiles({ greenFiles, tag: task.tag })) {
         row.implemented.files = [...new Set([...row.implemented.files, ...committedFiles])];
       }
     }

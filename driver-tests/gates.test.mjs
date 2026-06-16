@@ -17,6 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
+import { recordsImplementedFiles } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -496,4 +497,12 @@ test("regression (Fix C): isTestFile recognizes co-located tests, not just top-l
   assert.equal(isTestFile("specs/api-contract.md"), false);
   assert.equal(isTestFile("src/frontend/src/features/latest/Latest.tsx"), false); // "latest" must not match "test"
   assert.equal(isTestFile("README.md"), false);
+});
+
+// Fix B — a [test] task's committed files are attributed even on its (expected)
+// FAIL leg, so a test-only RQ does not end P4 with an empty implemented.files.
+test("regression (Fix B): a [test]-task's files are attributed even on the FAIL leg", () => {
+  assert.equal(recordsImplementedFiles({ greenFiles: true, tag: "impl" }), true); // green impl → always
+  assert.equal(recordsImplementedFiles({ greenFiles: false, tag: "test" }), true); // red test-first leg → the fix
+  assert.equal(recordsImplementedFiles({ greenFiles: false, tag: "impl" }), false); // discarded failed impl attempt → not recorded
 });
