@@ -91,6 +91,7 @@ export async function run(ctx, state) {
       cwd: wt.path,
       timeoutMs: test.timeout_ms,
     });
+    const steps = parseStepResults(cp.stdout);
     console.log(`[onw]   checkpoint ${next.id} [${next.tag}]: ${cp.ok ? "green" : "red"} (run ${cp.run_id})`);
 
     if (next.tag === "test" && !cp.ok) {
@@ -105,19 +106,45 @@ export async function run(ctx, state) {
       });
       state.build.pending_reds.push({ run_id: cp.run_id, task_id: next.id });
       state.build.consecutive_red = 0;
+      if (steps) state.build.last_steps = steps; // baseline for the next task's progress check
       finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: false });
       continue;
     }
 
     if (!cp.ok) {
+      // Bug D: a layered [impl] task may not turn the WHOLE suite green (later
+      // tasks still own red tiers). Allow forward progress instead of forcing
+      // all-green at every intermediate task — see classifyCheckpoint.
+      const cls = classifyCheckpoint({ ok: cp.ok, tag: next.tag, steps, prevSteps: state.build.last_steps ?? null });
+      if (cls.state === "progress") {
+        console.log(`[onw]   checkpoint ${next.id}: forward progress (green now: ${(cls.flippedGreen ?? []).join(", ") || "none"}; still red: ${(cls.stillFailing ?? []).join(", ") || "none"})`);
+        appendVerdict(ctx.ledger, {
+          station: "p4",
+          subject_kind: "task",
+          subject_id: next.id,
+          verdict: "progress",
+          run_ids: [cp.run_id],
+          note: `forward progress (no regression); tiers now green: ${(cls.flippedGreen ?? []).join(", ") || "(steady)"}; still red (later tasks): ${(cls.stillFailing ?? []).join(", ")}`,
+        });
+        state.build.consecutive_red = 0;
+        if (steps) state.build.last_steps = steps;
+        // Deliberately NOT closing FAIL→PASS pairs here: the green leg must have
+        // exit 0 (run-citations), so pairs close only on the full-green
+        // checkpoint or the end-of-P4 final suite. Files ARE attributed — the
+        // implementation is real even if the whole suite is not green yet.
+        finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: true });
+        continue;
+      }
       appendVerdict(ctx.ledger, {
         station: "p4",
         subject_kind: "task",
         subject_id: next.id,
         verdict: "fail",
         run_ids: [cp.run_id],
+        note: cls.regressed?.length ? `regressed previously-green tier(s): ${cls.regressed.join(", ")}` : (cls.reason ?? ""),
       });
-      const quota = bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code}):\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
+      const regressNote = cls.regressed?.length ? ` — REGRESSED previously-green tier(s): ${cls.regressed.join(", ")}` : "";
+      const quota = bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code})${regressNote}:\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
       if (quota.paused) return quota;
       continue;
     }
@@ -133,6 +160,7 @@ export async function run(ctx, state) {
     });
     if (next.tag === "test") state.build.risk_flags = [...(state.build.risk_flags ?? []), `${next.id}: test task was green on arrival`];
     state.build.consecutive_red = 0;
+    if (steps) state.build.last_steps = steps;
 
     // close FAIL→PASS pairs
     if (state.build.pending_reds.length) {
@@ -514,6 +542,51 @@ function bumpRed(ctx, state, feedback) {
 // excluded, so junk from a discarded attempt never enters implemented.files.
 export function recordsImplementedFiles({ greenFiles, tag }) {
   return Boolean(greenFiles) || tag === "test";
+}
+
+// Parse the fast-test per-step verdict line (`[fast-test] steps-json: {...}`)
+// out of a checkpoint's stdout. Returns the step→PASS/FAIL map, or null when the
+// marker is absent — i.e. the project's test command is NOT the fast-test
+// wrapper (e.g. a single `node --test`). A null map makes classifyCheckpoint
+// fall back to the all-or-nothing exit-code behavior, so non-fast-test projects
+// are unaffected.
+export function parseStepResults(stdout) {
+  const m = String(stdout ?? "").match(/^\[fast-test\] steps-json: (\{.*\})\s*$/m);
+  if (!m) return null;
+  try {
+    const obj = JSON.parse(m[1]);
+    return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+// Classify a non-[test] checkpoint against the previous task's step state — the
+// Bug D fix. A layered plan (all [test] tasks first, then a backend [impl], then
+// a frontend [impl]) used to deadlock: every intermediate [impl] ran the WHOLE
+// suite, which still held later tasks' red tests, so it could never go green and
+// burned the T1 quota. Now an [impl] task may advance on forward PROGRESS:
+//   - green     : overall suite passed (exit 0) — the real done state.
+//   - red        : it REGRESSED a previously-green tier, OR (for [impl]) made no
+//                  forward progress. Burns the T1 quota as before.
+//   - progress  : no tier that was green is now red, AND ≥1 red tier flipped
+//                  green (for [impl]); non-impl tasks may hold steady. Advances
+//                  the task WITHOUT burning quota and WITHOUT closing FAIL→PASS
+//                  pairs (those need a green leg with exit 0 — only the full-green
+//                  checkpoint, or the end-of-P4 final suite, closes them).
+// The strong invariant is intact: the end-of-P4 final full suite and P5 still
+// require the WHOLE suite green. Only the per-task gate is relaxed.
+export function classifyCheckpoint({ ok, tag, steps, prevSteps }) {
+  if (ok) return { state: "green" };
+  if (!steps || !prevSteps) return { state: "red", reason: "no per-step baseline" };
+  const failingNow = Object.keys(steps).filter((k) => steps[k] === "FAIL");
+  const regressed = failingNow.filter((k) => prevSteps[k] === "PASS");
+  if (regressed.length) return { state: "red", regressed, reason: "regressed previously-green tier(s)" };
+  const flippedGreen = Object.keys(prevSteps).filter((k) => prevSteps[k] === "FAIL" && steps[k] === "PASS");
+  if (flippedGreen.length || tag !== "impl") {
+    return { state: "progress", flippedGreen, stillFailing: failingNow };
+  }
+  return { state: "red", stillFailing: failingNow, reason: "no forward progress" };
 }
 
 function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {

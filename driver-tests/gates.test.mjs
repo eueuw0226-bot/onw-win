@@ -17,7 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
-import { recordsImplementedFiles } from "../driver/stations/p4-build.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -535,4 +535,37 @@ test("regression (Fix A): a behavioral row with no test_refs still fails plan-st
     failing(result, "rq-ledger").includes("plan-stage-complete"),
     `the exemption must stay narrow — behavioral rows still need test_refs:\n${renderBattery(result)}`,
   );
+});
+
+// Fix D — the P4 checkpoint scopes to forward progress so a layered plan (all
+// [test] first, then per-tier [impl]) no longer deadlocks. parseStepResults reads
+// the fast-test per-step verdict line; classifyCheckpoint turns it into
+// green/progress/red. The strong invariant is preserved by the end-of-P4 final
+// suite and P5 (both still require the WHOLE suite green) — only the per-task gate
+// is relaxed.
+test("regression (Fix D): parseStepResults reads the fast-test marker, null otherwise", () => {
+  const stdout = "noise PASS FAIL\n[fast-test] steps-json: {\"backend jest\":\"PASS\",\"frontend vitest\":\"FAIL\"}\n[fast-test] overall: FAIL\n";
+  assert.deepEqual(parseStepResults(stdout), { "backend jest": "PASS", "frontend vitest": "FAIL" });
+  assert.equal(parseStepResults("node --test output, no marker"), null); // non-fast-test command → fall back
+  assert.equal(parseStepResults(""), null);
+});
+
+test("regression (Fix D): a layered backend [impl] advances on forward progress (the deadlock)", () => {
+  const afterTests = { "backend tsc": "FAIL", "backend jest": "FAIL", "frontend tsc": "PASS", "frontend vitest": "FAIL" };
+  const afterBackendImpl = { "backend tsc": "PASS", "backend jest": "PASS", "frontend tsc": "PASS", "frontend vitest": "FAIL" };
+  // the exact run-4 deadlock: backend done, frontend still waiting for a later task
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: afterBackendImpl, prevSteps: afterTests }).state, "progress");
+  // the next (frontend) impl turns the whole suite green
+  assert.equal(classifyCheckpoint({ ok: true, tag: "impl", steps: {}, prevSteps: afterBackendImpl }).state, "green");
+});
+
+test("regression (Fix D): regression and no-progress still count as RED; back-compat without the marker", () => {
+  const base = { "backend jest": "PASS", "frontend vitest": "FAIL" };
+  // breaking a previously-green tier → RED (the anti-regression guard)
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: { "backend jest": "FAIL", "frontend vitest": "FAIL" }, prevSteps: base }).state, "red");
+  // an [impl] that moves nothing forward → RED
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: base, prevSteps: base }).state, "red");
+  // no per-step data (non-fast-test project) → all-or-nothing, exactly as before
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: null, prevSteps: null }).state, "red");
+  assert.equal(classifyCheckpoint({ ok: true, tag: "impl", steps: null, prevSteps: null }).state, "green");
 });
