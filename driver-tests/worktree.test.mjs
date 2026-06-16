@@ -13,6 +13,7 @@ import {
   commitAll,
   mergeChangeBranch,
   git,
+  cleanAdvisoryOutputs,
 } from "../driver/worktree.mjs";
 
 function makeRepo() {
@@ -89,4 +90,28 @@ test("commitAll with nothing to commit returns null", () => {
   const wt = createWorktree(root, "noop");
   assert.equal(commitAll(wt.path, "empty"), null);
   removeWorktree(root, "noop", { deleteBranch: true });
+});
+
+// Fix F — P5's advisory e2e cleans its own disposable output so it can't trip
+// the P6 clean-tree check as a phantom untracked change. The cleanup is
+// targeted: only the named dirs go, so any OTHER unexpected file still trips
+// the strict check (trust unweakened).
+test("cleanAdvisoryOutputs removes disposable e2e dirs and nothing else (Fix F)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-adv-"));
+  mkdirSync(join(dir, "playwright-report"), { recursive: true });
+  writeFileSync(join(dir, "playwright-report", "index.html"), "<html>");
+  mkdirSync(join(dir, "test-results", "a-spec"), { recursive: true });
+  writeFileSync(join(dir, "test-results", "a-spec", "trace.zip"), "x");
+  writeFileSync(join(dir, "src-real-change.ts"), "export const x = 1;"); // a real, unexpected file
+
+  const removed = cleanAdvisoryOutputs(dir);
+
+  assert.deepEqual(removed.sort(), ["playwright-report", "test-results"]);
+  assert.ok(!existsSync(join(dir, "playwright-report")), "playwright-report removed");
+  assert.ok(!existsSync(join(dir, "test-results")), "test-results removed");
+  // strictness preserved: a genuinely unexpected file is NOT swept away — P6
+  // would still catch it.
+  assert.ok(existsSync(join(dir, "src-real-change.ts")), "unexpected file must remain");
+  // idempotent / safe when the dirs are absent
+  assert.deepEqual(cleanAdvisoryOutputs(dir), []);
 });

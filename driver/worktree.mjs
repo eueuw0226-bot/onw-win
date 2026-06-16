@@ -7,7 +7,7 @@
 // Abandon = drop the worktree; the main tree stays untouched (atomic rollback).
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "./util.mjs";
 
@@ -178,6 +178,30 @@ export function uncommittedFiles(wtPath) {
       if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
       return { path: p, status };
     });
+}
+
+// Remove disposable advisory-e2e output dirs from a worktree (Fix F). P5's
+// Playwright tier is non-gating and its output (playwright-report/,
+// test-results/) is regenerable junk — but if the target repo's .gitignore
+// doesn't list it, it surfaces as a phantom untracked change that trips the P6
+// clean-tree check (uncommittedFiles) as a false tamper. P5 cleans its own
+// output instead of relying on every target's .gitignore. Targeted by design:
+// only the named dirs are removed (best-effort), so any OTHER unexpected file
+// still trips the strict check. Returns the dirs actually removed.
+export function cleanAdvisoryOutputs(wtPath, dirs = ["playwright-report", "test-results"]) {
+  const removed = [];
+  for (const d of dirs) {
+    const p = join(wtPath, d);
+    if (!existsSync(p)) continue;
+    try {
+      rmSync(p, { recursive: true, force: true });
+      removed.push(d);
+    } catch {
+      // best-effort: a leftover here at worst re-surfaces as the original
+      // false-tamper, which is no worse than before this fix existed.
+    }
+  }
+  return removed;
 }
 
 // Cumulative diff of the change branch vs its base (committed work).
