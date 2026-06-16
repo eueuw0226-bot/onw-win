@@ -14,6 +14,7 @@ import {
   mergeChangeBranch,
   git,
   cleanAdvisoryOutputs,
+  isBuildCacheArtifact,
 } from "../driver/worktree.mjs";
 
 function makeRepo() {
@@ -114,4 +115,25 @@ test("cleanAdvisoryOutputs removes disposable e2e dirs and nothing else (Fix F)"
   assert.ok(existsSync(join(dir, "src-real-change.ts")), "unexpected file must remain");
   // idempotent / safe when the dirs are absent
   assert.deepEqual(cleanAdvisoryOutputs(dir), []);
+});
+
+// tsbuildinfo tolerance — an incremental `tsc --noEmit` leaves a *.tsbuildinfo
+// stray that must NOT trip the clean-tree checks (retro pitfall #3, same class
+// as Fix F). uncommittedFiles drops the untracked cache but keeps real files.
+test("isBuildCacheArtifact matches only build caches", () => {
+  assert.equal(isBuildCacheArtifact("dist/tsconfig.tsbuildinfo"), true);
+  assert.equal(isBuildCacheArtifact("src/backend/.tsbuildinfo"), true);
+  assert.equal(isBuildCacheArtifact("src\\backend\\x.tsbuildinfo"), true); // win32
+  assert.equal(isBuildCacheArtifact("src/index.ts"), false);
+  assert.equal(isBuildCacheArtifact("tsconfig.json"), false);
+});
+
+test("uncommittedFiles ignores untracked *.tsbuildinfo but keeps real surprise files", () => {
+  const root = makeRepo(); // clean committed tree
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "dist", "tsconfig.tsbuildinfo"), "{}"); // tsc stray
+  writeFileSync(join(root, "surprise.txt"), "x"); // a genuinely unexpected file
+  const dirt = uncommittedFiles(root).map((f) => f.path);
+  assert.ok(!dirt.some((p) => p.endsWith(".tsbuildinfo")), `tsbuildinfo must be ignored, got: ${dirt.join(", ")}`);
+  assert.ok(dirt.includes("surprise.txt"), "a real surprise file must still trip the check");
 });

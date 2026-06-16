@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { recordRun, extractJson } from "../recorder.mjs";
 import { readJson, writeJson, atomicWriteFile, ensureDir } from "../util.mjs";
-import { git } from "../worktree.mjs";
+import { git, isBuildCacheArtifact } from "../worktree.mjs";
 import { matchGlob } from "../worktree.mjs";
 import { decideTrack } from "../risk.mjs";
 import { saveState } from "../context.mjs";
@@ -86,7 +86,12 @@ export async function run(ctx, state) {
       if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
       return p;
     })
-    .filter((p) => !p.startsWith("one-n-workflow/evidence/"));
+    .filter((p) => !p.startsWith("one-n-workflow/evidence/"))
+    // The P0 baseline ran the suite in the MAIN tree; an incremental tsc may have
+    // left a *.tsbuildinfo stray. It is build cache, not a P3-window write — drop
+    // it so it can't false-trip this "openspec-only" guard (a fresh clean tree at
+    // start means any other non-openspec path here really did come from P3).
+    .filter((p) => !isBuildCacheArtifact(p));
   const tamper = status.filter((p) => (ctx.policy.protected_globs ?? []).some((g) => matchGlob(p, g)) && !matchGlob(p, "openspec/changes/**"));
   if (tamper.length) {
     return tamperPause(ctx, state, "P3 window wrote protected paths in the main tree", tamper);

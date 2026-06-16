@@ -164,6 +164,14 @@ export function removeWorktree(repoRoot, changeId, { deleteBranch = false, nodeM
 
 // Uncommitted changes in the worktree (vs its HEAD): what the builder window
 // just did and the driver has not yet committed.
+// Compiler/build caches a tool emits as a side effect (e.g. *.tsbuildinfo from
+// `tsc --noEmit` when the project's tsconfig has incremental/composite). Used to
+// ignore UNTRACKED strays in the clean-tree checks — see uncommittedFiles below
+// and the P3 main-tree guard. Win32 separators normalized.
+export function isBuildCacheArtifact(p) {
+  return /\.tsbuildinfo$/.test(String(p).replace(/\\/g, "/"));
+}
+
 export function uncommittedFiles(wtPath) {
   // -uall expands untracked directories into individual files — the guard and
   // tamper evidence need exact paths, not a collapsed "dir/" entry.
@@ -177,7 +185,13 @@ export function uncommittedFiles(wtPath) {
       if (p.includes(" -> ")) p = p.split(" -> ")[1];
       if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
       return { path: p, status };
-    });
+    })
+    // Ignore UNTRACKED build-cache strays (e.g. *.tsbuildinfo a checkpoint's
+    // `tsc --noEmit` writes): never source, never committed, never part of the
+    // proven/landed diff — so they must not trip the P4 diff-guard or the P6
+    // clean check as phantom changes. Narrow by design (untracked + known cache
+    // extension), so any real surprise file still trips the strict check.
+    .filter((f) => !(f.status === "??" && isBuildCacheArtifact(f.path)));
 }
 
 // Remove disposable advisory-e2e output dirs from a worktree (Fix F). P5's
