@@ -45,8 +45,12 @@ export function run(pack) {
   const active = rq.rows.filter((r) => !r.deferral);
 
   if (planAccepted) {
+    // spec_only rows (driver-flagged at P3: all [spec]/[chore] tasks) carry no
+    // tests by construction — exempt them from the test_refs requirement, the
+    // same exemption the fail-to-pass check already applies below. delta_files
+    // and task_ids stay mandatory for every active row.
     const planGaps = active.filter(
-      (r) => !(r.plan?.delta_files?.length && r.plan?.task_ids?.length && r.plan?.test_refs?.length),
+      (r) => !(r.plan?.delta_files?.length && r.plan?.task_ids?.length && (r.spec_only || r.plan?.test_refs?.length)),
     );
     check(
       checks,

@@ -506,3 +506,33 @@ test("regression (Fix B): a [test]-task's files are attributed even on the FAIL 
   assert.equal(recordsImplementedFiles({ greenFiles: false, tag: "test" }), true); // red test-first leg → the fix
   assert.equal(recordsImplementedFiles({ greenFiles: false, tag: "impl" }), false); // discarded failed impl attempt → not recorded
 });
+
+// Fix A — plan-stage-complete must exempt spec_only (doc-only) rows from the
+// test_refs requirement (they carry no tests by construction).
+test("regression (Fix A): a spec_only row with no test_refs passes plan-stage-complete", () => {
+  const { ctx, rqLedger } = makeLandedEvidence();
+  const tampered = structuredClone(rqLedger);
+  tampered.rows[1].spec_only = true; // doc-only RQ (driver-flagged at P3)
+  tampered.rows[1].plan.test_refs = []; // no tests by construction
+  writeJson(ctx.paths.rqLedger, tampered);
+  ctx.ledger.append("artifact_accept", { station: "p5", artifact: "rq-ledger", path: ctx.paths.rqLedger, sha256: sha256Hex(canonicalJson(tampered)), usage: null, window_log: null });
+  const result = audit(ctx);
+  assert.ok(
+    !failing(result, "rq-ledger").includes("plan-stage-complete"),
+    `spec_only rows must be exempt from the test_refs requirement:\n${renderBattery(result)}`,
+  );
+});
+
+test("regression (Fix A): a behavioral row with no test_refs still fails plan-stage-complete", () => {
+  const { ctx, rqLedger } = makeLandedEvidence();
+  const tampered = structuredClone(rqLedger);
+  tampered.rows[1].spec_only = false; // behavioral row
+  tampered.rows[1].plan.test_refs = []; // genuinely missing tests
+  writeJson(ctx.paths.rqLedger, tampered);
+  ctx.ledger.append("artifact_accept", { station: "p5", artifact: "rq-ledger", path: ctx.paths.rqLedger, sha256: sha256Hex(canonicalJson(tampered)), usage: null, window_log: null });
+  const result = audit(ctx);
+  assert.ok(
+    failing(result, "rq-ledger").includes("plan-stage-complete"),
+    `the exemption must stay narrow — behavioral rows still need test_refs:\n${renderBattery(result)}`,
+  );
+});
