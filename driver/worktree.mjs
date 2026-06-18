@@ -145,6 +145,23 @@ function unlinkReparsePoint(link) {
   }
 }
 
+// True when a worktree dir or `change/<id>` branch for this id is lying around —
+// a leftover from a prior, DEAD run. `onw start` (a fresh run: no run-state)
+// uses this to refuse inheriting stale build state. Without it, P4's
+// createWorktree adopts the old worktree whose tasks.md is already all `[x]`,
+// finds nothing to do, skips every build window, and records ZERO checkpoint
+// evidence in this run's fresh ledger → P5's per-RQ FAIL→PASS audit fails on
+// correct code with no recovery (retry re-audits the same empty ledger).
+export function staleWorktreeExists(repoRoot, changeId) {
+  if (existsSync(join(worktreePath(repoRoot, changeId), ".git"))) return true;
+  try {
+    git(repoRoot, "rev-parse", "--verify", "--quiet", branchName(changeId));
+    return true; // branch survives even if the worktree dir was manually deleted
+  } catch {
+    return false;
+  }
+}
+
 export function removeWorktree(repoRoot, changeId, { deleteBranch = false, nodeModules = [] } = {}) {
   const path = worktreePath(repoRoot, changeId);
   for (const rel of nodeModules) unlinkReparsePoint(join(path, rel));

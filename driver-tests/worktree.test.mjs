@@ -15,6 +15,7 @@ import {
   git,
   cleanAdvisoryOutputs,
   isBuildCacheArtifact,
+  staleWorktreeExists,
 } from "../driver/worktree.mjs";
 
 function makeRepo() {
@@ -84,6 +85,34 @@ test("worktree create/reuse, guard, commit, merge", () => {
 
   removeWorktree(root, "demo-change", { deleteBranch: true });
   assert.ok(!existsSync(wt.path));
+});
+
+// Regression (stale worktree across runs): a prior, dead run of a change-id
+// leaves .onw/worktrees/<id> + change/<id> with its tasks already [x] done. A
+// FRESH `onw start` must NOT inherit it — otherwise P4 adopts the old worktree,
+// finds nothing to do, skips every build window, and records zero checkpoint
+// evidence in the new ledger → P5's per-RQ FAIL→PASS audit fails on correct
+// code with no recovery. `onw start` now detects + clears the leftover; this
+// guards the detect (staleWorktreeExists) + clear (removeWorktree) primitives.
+test("staleWorktreeExists detects a leftover worktree/branch; a fresh start clears it (stale-worktree regression)", () => {
+  const root = makeRepo();
+  const wt = createWorktree(root, "stale-demo");
+  // a prior run committed task work on the change branch
+  writeFileSync(join(wt.path, "src", "a.mjs"), "export const a = 2;\n");
+  commitAll(wt.path, "onw(p4): prior-run task work");
+  assert.equal(staleWorktreeExists(root, "stale-demo"), true);
+
+  // a fresh start clears the worktree dir AND the branch
+  removeWorktree(root, "stale-demo", { deleteBranch: true });
+  assert.equal(staleWorktreeExists(root, "stale-demo"), false);
+  assert.ok(!existsSync(wt.path), "stale worktree dir is gone");
+
+  // ⇒ the next createWorktree builds FROM SCRATCH (reused:false) — it does NOT
+  // adopt the prior run's done-state
+  const fresh = createWorktree(root, "stale-demo");
+  assert.equal(fresh.reused, false);
+
+  removeWorktree(root, "stale-demo", { deleteBranch: true });
 });
 
 test("commitAll with nothing to commit returns null", () => {

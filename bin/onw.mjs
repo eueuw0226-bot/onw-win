@@ -15,7 +15,7 @@ import { loadPack, runBattery, renderBattery } from "../driver/gates/index.mjs";
 import { renderStatus, renderArtifact } from "../driver/render.mjs";
 import { verifyFrameworkPin } from "../driver/stations/common.mjs";
 import { readJson, readTextOr, canonicalPath } from "../driver/util.mjs";
-import { git } from "../driver/worktree.mjs";
+import { git, removeWorktree, staleWorktreeExists } from "../driver/worktree.mjs";
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -96,6 +96,15 @@ async function main() {
       if (existing) {
         console.error(`onw: run-state already exists for ${changeId} (${existing.run_status}). Use: onw resume ${changeId}`);
         process.exit(2);
+      }
+      // A fresh start (no run-state) must not inherit a worktree left by a
+      // prior, dead run of the same change-id — P4 would adopt its already-[x]
+      // tasks.md, skip every build window, and record zero checkpoint evidence
+      // in this run's fresh ledger → P5's FAIL→PASS audit fails on correct code
+      // with no recovery. removeWorktree is idempotent (no-op if nothing exists).
+      if (staleWorktreeExists(root, changeId)) {
+        console.error(`[onw] removing a stale worktree/branch from a prior run of ${changeId} (a fresh start owns a fresh worktree)`);
+        removeWorktree(root, changeId, { deleteBranch: true, nodeModules: ctx.policy.worktree_provision?.node_modules ?? [] });
       }
       const state = newRunState(ctx, story);
       if (flag("--mode") === "step") state.mode = "step";
