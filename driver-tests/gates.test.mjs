@@ -17,7 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
-import { recordsImplementedFiles, parseStepResults, classifyCheckpoint } from "../driver/stations/p4-build.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -568,4 +568,18 @@ test("regression (Fix D): regression and no-progress still count as RED; back-co
   // no per-step data (non-fast-test project) → all-or-nothing, exactly as before
   assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: null, prevSteps: null }).state, "red");
   assert.equal(classifyCheckpoint({ ok: true, tag: "impl", steps: null, prevSteps: null }).state, "green");
+});
+
+// Option A — a human hint typed at a T1 build-quota retry reaches the builder's
+// next window once and then clears (the channel for a Pilot/human diagnosis when
+// the builder loops red without ever reporting "blocked").
+test("regression (Option A): human hint renders and drains exactly once", () => {
+  assert.equal(renderHintContent(["set autoInsertSpace:false", "then re-run"]), "1. set autoInsertSpace:false\n2. then re-run");
+  assert.equal(renderHintContent([]), "");
+  assert.equal(renderHintContent(undefined), ""); // safe on missing input
+  const buildState = { pending_hints: ["recipient check must compare ids, not roles"] };
+  assert.deepEqual(drainHints(buildState), ["recipient check must compare ids, not roles"]);
+  assert.deepEqual(buildState.pending_hints, []); // consumed → not re-injected next window
+  assert.deepEqual(drainHints(buildState), []); // idempotent
+  assert.deepEqual(drainHints({}), []); // missing field is safe (old runs)
 });

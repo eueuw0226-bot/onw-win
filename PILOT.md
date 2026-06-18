@@ -55,7 +55,7 @@ node one-n-workflow/bin/onw.mjs start <change-id> --story <story-file>
 
 | Trigger | Meaning | Your action |
 | --- | --- | --- |
-| **T1** | Out of self-fix quota (3 consecutive / 10 total reds, or a hard gate failed) | Read the red log for root cause; usually a plan/code fix, may need a fresh change-id rerun |
+| **T1** | Out of self-fix quota (3 consecutive / 10 total reds, or a hard gate failed) | Read the red log + worktree for the **root cause**. On a **checkpoint/bounce-quota** pause you have a hint channel — see "Injecting a hint" below: draft a concrete fix instruction and have the user type it as the `decide` reason on `retry`. If the failure is structural (wrong plan/scope), a fresh change-id rerun may be needed instead |
 | **T2** | L-track approval / mid-run upgrade to L / protected path hit | Read the approval brief, explain → **user runs `decide`: approve / abort** |
 | **T3** | Blocking question / deferral sign-off | Give the question or deferral list to the user → **user runs `decide`: answer / approve-deferrals** |
 | **T4** | Tamper suspected (pin mismatch / protected path touched) | **Stop.** Surface it to the user; do not work around it |
@@ -67,6 +67,17 @@ node one-n-workflow/bin/onw.mjs status <id>     # see where it paused
 node one-n-workflow/bin/onw.mjs decide <id>     # user-run, in a real terminal
 node one-n-workflow/bin/onw.mjs resume <id>     # continue after approval (you may run this)
 ```
+
+### Injecting a hint at a checkpoint-quota T1 (you draft it, the user types it)
+
+When P4 pauses at T1 with `kind: checkpoint-quota` (or `bounce-quota`), the builder ran out of self-fix quota — it kept going red and never asked for help. The builder only sees its own context + the red test tail; **it never sees your reasoning.** There is now a channel to hand it your diagnosis:
+
+1. **Diagnose.** Read the red run log (`evidence/<id>/runs/<run_id>.log`) and the worktree (`.onw/worktrees/<id>/`). Find the actual root cause of the repeated failure.
+2. **Draft a concrete hint** for the user — specific and actionable, e.g. *"The Popconfirm button label is two CJK chars; Antd inserts a space, so `getByRole({name:'確認'})` fails. Set `autoInsertSpace:false` on `okButtonProps`."* Vague hints ("fix the test") waste the retry.
+3. **Hand it over.** Tell the user to run `node one-n-workflow/bin/onw.mjs decide <id>`, choose **`retry`**, and **paste your drafted hint as the `reason`** when prompted. The driver injects it into the builder's next window as an authoritative `<human-hint>`.
+4. **Resume** (`onw resume <id>`) and monitor. The builder gets your hint **plus** its accumulated context; the driver still re-runs the checkpoint as evidence, so a wrong hint just goes red again — you can hint again.
+
+You still **must not** edit the worktree/code yourself; you diagnose and draft, the user authorizes via TTY, the builder implements, the driver verifies. That boundary is intact.
 
 ## 6. Monitor & inspect
 

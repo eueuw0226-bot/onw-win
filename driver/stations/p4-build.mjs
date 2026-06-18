@@ -296,6 +296,12 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
     : "";
   if (unconsumed.length) state.build.answers_consumed = (state.answers ?? []).length;
 
+  // human hints queued from a T1 build-quota retry (decide reason) — the channel
+  // for a Pilot/human diagnosis to reach a builder that loops red without ever
+  // reporting "blocked". Drained once per window (like last_feedback).
+  const hints = drainHints(state.build);
+  const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
+
   let prompt;
   let resumeId = state.build.session_id;
 
@@ -339,6 +345,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
         },
       ],
       sections: [
+        ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
         ...(unconsumed.length
           ? [{ name: "human-answers", content: unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n") }]
           : []),
@@ -348,7 +355,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
     });
   } else {
     const fb = state.build.last_feedback ? `<checkpoint-feedback>\n${state.build.last_feedback}\n</checkpoint-feedback>\n\n` : "";
-    prompt = `${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
+    prompt = `${hintBlock}${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
   }
   state.build.last_feedback = null;
   // D7: the injected allow-list — a fresh session is rationed the spec⋈impact
@@ -526,7 +533,7 @@ function bumpRed(ctx, state, feedback) {
       reason: `checkpoint quota exhausted (consecutive ${state.build.consecutive_red}/${q.checkpoint_consecutive_red}, total ${state.build.total_red}/${q.checkpoint_total_red})`,
       details: feedback.split("\n").slice(0, 25),
       options: [
-        { id: "retry", label: "reset the consecutive counter and let the builder continue" },
+        { id: "retry", label: "retry — the builder continues; the 'reason' you type is injected into its next attempt as a human hint (state your root-cause fix there)" },
         { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
       ],
     });
@@ -542,6 +549,30 @@ function bumpRed(ctx, state, feedback) {
 // excluded, so junk from a discarded attempt never enters implemented.files.
 export function recordsImplementedFiles({ greenFiles, tag }) {
   return Boolean(greenFiles) || tag === "test";
+}
+
+// Human-hint channel (Option A). When the builder keeps going red WITHOUT ever
+// reporting "blocked", the only pause is T1 (checkpoint/bounce quota), whose old
+// retry just reset the counter and looped the same session — a human who had
+// already diagnosed the failure had no way to tell the builder. Now the `reason`
+// the human types at `onw decide` on a build-quota pause is queued in
+// state.build.pending_hints and injected into the builder's NEXT window as an
+// authoritative <human-hint>. Trust is unchanged: the human is the authority
+// (TTY decide), the hint is guidance not evidence, and the driver still re-runs
+// the checkpoint to verify (a wrong hint just goes red again).
+export const HINT_PREAMBLE =
+  "A human reviewer diagnosed the repeated checkpoint failure. Treat this as authoritative guidance for your next attempt (the driver still re-runs the checkpoint as evidence):";
+
+export function renderHintContent(hints) {
+  return (hints ?? []).map((h, i) => `${i + 1}. ${h}`).join("\n");
+}
+
+// Drain the queued hints (clears them, mirroring how last_feedback is consumed
+// once per window). Returns the hints to inject into this window.
+export function drainHints(buildState) {
+  const hints = buildState?.pending_hints ?? [];
+  if (buildState) buildState.pending_hints = [];
+  return hints;
 }
 
 // Parse the fast-test per-step verdict line (`[fast-test] steps-json: {...}`)
@@ -645,12 +676,17 @@ async function fixLoop(ctx, state, wt) {
       "Do not commit; never touch openspec/, one-n-workflow/, AGENTS.md.",
       "Reply with the build-report JSON (task_id: \"T-FIX\").",
     ].join("\n");
+    const hints = drainHints(state.build);
+    const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
     const prompt = state.build.session_id
-      ? `<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
+      ? `${hintBlock}<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
       : buildPrompt({
           brief: loadBrief(ctx.briefsDir, "build"),
           files: [{ label: "artifacts/system-spec.json", content: readFileSync(ctx.paths.systemSpec, "utf8") }],
-          sections: [{ name: "verified-failures", content: notes.join("\n---\n") }],
+          sections: [
+            ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
+            { name: "verified-failures", content: notes.join("\n---\n") },
+          ],
           directive,
         });
     assertPinFresh(ctx); // B2 (grill #2): per-spawn, not per-boundary

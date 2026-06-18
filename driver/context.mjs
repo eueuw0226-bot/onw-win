@@ -88,6 +88,7 @@ export function newRunState(ctx, storyPath) {
       blocked_count: 0, // consecutive "blocked" reports (B1: distinct from reds; quota ⇒ T3)
       answers_consumed: 0, // how many state.answers the builder has already seen
       approved_protected_paths: [], // B2: protected-path T2 approvals (decide)
+      pending_hints: [], // human hints from a T1 build-quota retry (decide reason) → injected into the builder's next window
     },
     baseline: { run_id: null, head_sha: null },
     p6: { merge_commit: null, final_run_id: null, archived: false, spec_index: null },

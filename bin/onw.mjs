@@ -191,7 +191,11 @@ async function main() {
       while (!validIds.includes(choice)) {
         choice = (await rl.question(`choice [${validIds.join("/")}]: `)).trim();
       }
-      let reason = (await rl.question("reason (optional, recorded): ")).trim();
+      const buildQuota = pause.trigger === "T1" && (pause.kind === "checkpoint-quota" || pause.kind === "bounce-quota");
+      const reasonPrompt = buildQuota
+        ? "hint for the builder's next attempt — your root-cause fix is injected into its session (optional but recommended): "
+        : "reason (optional, recorded): ";
+      let reason = (await rl.question(reasonPrompt)).trim();
       if (pause.trigger === "T5" && choice === "accept" && !reason) {
         while (!reason) reason = (await rl.question("T5 accept REQUIRES a reason: ")).trim();
       }
@@ -223,6 +227,12 @@ async function main() {
         if (pause.trigger === "T1" && choice === "retry") {
           state.build.consecutive_red = 0;
           state.build.total_red = 0;
+          // Option A: a hint typed at a build-quota retry is injected into the
+          // builder's NEXT window — the only human→builder channel when it loops
+          // red without ever reporting "blocked". (state.build still verifies.)
+          if (reason && buildQuota && state.build) {
+            state.build.pending_hints = [...(state.build.pending_hints ?? []), reason];
+          }
         }
         if (pause.trigger === "T3" && choice === "answer") {
           state.answers = [...(state.answers ?? []), ...answers];
