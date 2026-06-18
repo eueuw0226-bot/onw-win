@@ -7,8 +7,12 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export const FRAMEWORK_ROOT = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
+// fileURLToPath (not URL.pathname): on win32 .pathname yields "/D:/..." which
+// join()s into the bogus "D:\D:\...", breaking every scratch-based dev test on
+// Windows. fileURLToPath returns the native "D:\..." path. (pilot dev-test fix)
+export const FRAMEWORK_ROOT = fileURLToPath(new URL("../..", import.meta.url)).replace(/[\\/]$/, "");
 
 export function gitq(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
@@ -69,6 +73,15 @@ export function makeScratchRepo({ policy = null } = {}) {
   const pPath = join(ow, "policy.json");
   const p = JSON.parse(readFileSync(pPath, "utf8"));
   p.tracks = { forced: "M", prejudge: { s_max_story_lines: 0 } };
+  // The scratch repo is a flat zero-dep `node --test` calc lib, NOT a
+  // src/backend|src/frontend monorepo. The shipped policy points project.test at
+  // the fast-test wrapper ({ow}/tools/fast-test/run.mjs), which (a) is not copied
+  // into the scratch ow and (b) finds no backend/frontend steps here anyway — so
+  // it red-baselines every dry run at P0. Point project.test at the repo's real
+  // runner instead. (tools/ is intentionally not copied.)
+  p.project = p.project ?? {};
+  p.project.test = { argv: ["node", "--test", "tests/calc.test.mjs"], timeout_ms: 120000 };
+  delete p.project.test_targeted;
   // Code-graph off by default in scratch repos (synthetic, non-TS): keeps the
   // station/dry suites hermetic (no scip-typescript spawn). The dedicated
   // codegraph suite exercises it directly; a test may re-enable via override.

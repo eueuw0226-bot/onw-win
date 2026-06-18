@@ -14,7 +14,7 @@
 import { join } from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
 import { recordRun, tail } from "../recorder.mjs";
-import { readJson, writeJson, atomicWriteFile, ensureDir } from "../util.mjs";
+import { readJson, writeJson, atomicWriteFile, ensureDir, isTestFile } from "../util.mjs";
 import {
   createWorktree,
   provisionWorktree,
@@ -91,6 +91,7 @@ export async function run(ctx, state) {
       cwd: wt.path,
       timeoutMs: test.timeout_ms,
     });
+    const steps = parseStepResults(cp.stdout);
     console.log(`[onw]   checkpoint ${next.id} [${next.tag}]: ${cp.ok ? "green" : "red"} (run ${cp.run_id})`);
 
     if (next.tag === "test" && !cp.ok) {
@@ -105,19 +106,45 @@ export async function run(ctx, state) {
       });
       state.build.pending_reds.push({ run_id: cp.run_id, task_id: next.id });
       state.build.consecutive_red = 0;
+      if (steps) state.build.last_steps = steps; // baseline for the next task's progress check
       finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: false });
       continue;
     }
 
     if (!cp.ok) {
+      // Bug D: a layered [impl] task may not turn the WHOLE suite green (later
+      // tasks still own red tiers). Allow forward progress instead of forcing
+      // all-green at every intermediate task — see classifyCheckpoint.
+      const cls = classifyCheckpoint({ ok: cp.ok, tag: next.tag, steps, prevSteps: state.build.last_steps ?? null });
+      if (cls.state === "progress") {
+        console.log(`[onw]   checkpoint ${next.id}: forward progress (green now: ${(cls.flippedGreen ?? []).join(", ") || "none"}; still red: ${(cls.stillFailing ?? []).join(", ") || "none"})`);
+        appendVerdict(ctx.ledger, {
+          station: "p4",
+          subject_kind: "task",
+          subject_id: next.id,
+          verdict: "progress",
+          run_ids: [cp.run_id],
+          note: `forward progress (no regression); tiers now green: ${(cls.flippedGreen ?? []).join(", ") || "(steady)"}; still red (later tasks): ${(cls.stillFailing ?? []).join(", ")}`,
+        });
+        state.build.consecutive_red = 0;
+        if (steps) state.build.last_steps = steps;
+        // Deliberately NOT closing FAIL→PASS pairs here: the green leg must have
+        // exit 0 (run-citations), so pairs close only on the full-green
+        // checkpoint or the end-of-P4 final suite. Files ARE attributed — the
+        // implementation is real even if the whole suite is not green yet.
+        finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: true });
+        continue;
+      }
       appendVerdict(ctx.ledger, {
         station: "p4",
         subject_kind: "task",
         subject_id: next.id,
         verdict: "fail",
         run_ids: [cp.run_id],
+        note: cls.regressed?.length ? `regressed previously-green tier(s): ${cls.regressed.join(", ")}` : (cls.reason ?? ""),
       });
-      const quota = bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code}):\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
+      const regressNote = cls.regressed?.length ? ` — REGRESSED previously-green tier(s): ${cls.regressed.join(", ")}` : "";
+      const quota = bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code})${regressNote}:\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
       if (quota.paused) return quota;
       continue;
     }
@@ -133,6 +160,7 @@ export async function run(ctx, state) {
     });
     if (next.tag === "test") state.build.risk_flags = [...(state.build.risk_flags ?? []), `${next.id}: test task was green on arrival`];
     state.build.consecutive_red = 0;
+    if (steps) state.build.last_steps = steps;
 
     // close FAIL→PASS pairs
     if (state.build.pending_reds.length) {
@@ -268,6 +296,12 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
     : "";
   if (unconsumed.length) state.build.answers_consumed = (state.answers ?? []).length;
 
+  // human hints queued from a T1 build-quota retry (decide reason) — the channel
+  // for a Pilot/human diagnosis to reach a builder that loops red without ever
+  // reporting "blocked". Drained once per window (like last_feedback).
+  const hints = drainHints(state.build);
+  const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
+
   let prompt;
   let resumeId = state.build.session_id;
 
@@ -311,6 +345,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
         },
       ],
       sections: [
+        ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
         ...(unconsumed.length
           ? [{ name: "human-answers", content: unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n") }]
           : []),
@@ -320,7 +355,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
     });
   } else {
     const fb = state.build.last_feedback ? `<checkpoint-feedback>\n${state.build.last_feedback}\n</checkpoint-feedback>\n\n` : "";
-    prompt = `${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
+    prompt = `${hintBlock}${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
   }
   state.build.last_feedback = null;
   // D7: the injected allow-list — a fresh session is rationed the spec⋈impact
@@ -442,8 +477,8 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
   // commit, so its done-ness stays backed by a run_id; impl/test/spec tasks
   // still must produce changes. Trust is unweakened: an under-implemented RQ
   // has no FAIL→PASS evidence and fails the M/L hard gate regardless.
-  if (task.tag === "test" && !files.some((f) => f.path.startsWith("tests/"))) {
-    return { redFeedback: "this is a [test] task but no files under tests/ changed — write the tests" };
+  if (task.tag === "test" && !files.some((f) => isTestFile(f.path))) {
+    return { redFeedback: "this is a [test] task but no test files changed — write the tests (tests/, e2e/, __tests__/, or a *.spec.*/*.test.* file)" };
   }
 
   return { report };
@@ -498,12 +533,91 @@ function bumpRed(ctx, state, feedback) {
       reason: `checkpoint quota exhausted (consecutive ${state.build.consecutive_red}/${q.checkpoint_consecutive_red}, total ${state.build.total_red}/${q.checkpoint_total_red})`,
       details: feedback.split("\n").slice(0, 25),
       options: [
-        { id: "retry", label: "reset the consecutive counter and let the builder continue" },
+        { id: "retry", label: "retry — the builder continues; the 'reason' you type is injected into its next attempt as a human hint (state your root-cause fix there)" },
         { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
       ],
     });
   }
   return { paused: false };
+}
+
+// A [test] task is red-by-design under test-first (it carries the FAIL leg), so
+// a green-only file-attribution rule would never record its committed test
+// files — yet that test file IS the deliverable for a test-only RQ (one whose
+// plan maps solely to [test] tasks). Record files when the checkpoint is green
+// OR the task is a [test] task. Failed [impl] attempts (red, non-test) are still
+// excluded, so junk from a discarded attempt never enters implemented.files.
+export function recordsImplementedFiles({ greenFiles, tag }) {
+  return Boolean(greenFiles) || tag === "test";
+}
+
+// Human-hint channel (Option A). When the builder keeps going red WITHOUT ever
+// reporting "blocked", the only pause is T1 (checkpoint/bounce quota), whose old
+// retry just reset the counter and looped the same session — a human who had
+// already diagnosed the failure had no way to tell the builder. Now the `reason`
+// the human types at `onw decide` on a build-quota pause is queued in
+// state.build.pending_hints and injected into the builder's NEXT window as an
+// authoritative <human-hint>. Trust is unchanged: the human is the authority
+// (TTY decide), the hint is guidance not evidence, and the driver still re-runs
+// the checkpoint to verify (a wrong hint just goes red again).
+export const HINT_PREAMBLE =
+  "A human reviewer diagnosed the repeated checkpoint failure. Treat this as authoritative guidance for your next attempt (the driver still re-runs the checkpoint as evidence):";
+
+export function renderHintContent(hints) {
+  return (hints ?? []).map((h, i) => `${i + 1}. ${h}`).join("\n");
+}
+
+// Drain the queued hints (clears them, mirroring how last_feedback is consumed
+// once per window). Returns the hints to inject into this window.
+export function drainHints(buildState) {
+  const hints = buildState?.pending_hints ?? [];
+  if (buildState) buildState.pending_hints = [];
+  return hints;
+}
+
+// Parse the fast-test per-step verdict line (`[fast-test] steps-json: {...}`)
+// out of a checkpoint's stdout. Returns the step→PASS/FAIL map, or null when the
+// marker is absent — i.e. the project's test command is NOT the fast-test
+// wrapper (e.g. a single `node --test`). A null map makes classifyCheckpoint
+// fall back to the all-or-nothing exit-code behavior, so non-fast-test projects
+// are unaffected.
+export function parseStepResults(stdout) {
+  const m = String(stdout ?? "").match(/^\[fast-test\] steps-json: (\{.*\})\s*$/m);
+  if (!m) return null;
+  try {
+    const obj = JSON.parse(m[1]);
+    return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+// Classify a non-[test] checkpoint against the previous task's step state — the
+// Bug D fix. A layered plan (all [test] tasks first, then a backend [impl], then
+// a frontend [impl]) used to deadlock: every intermediate [impl] ran the WHOLE
+// suite, which still held later tasks' red tests, so it could never go green and
+// burned the T1 quota. Now an [impl] task may advance on forward PROGRESS:
+//   - green     : overall suite passed (exit 0) — the real done state.
+//   - red        : it REGRESSED a previously-green tier, OR (for [impl]) made no
+//                  forward progress. Burns the T1 quota as before.
+//   - progress  : no tier that was green is now red, AND ≥1 red tier flipped
+//                  green (for [impl]); non-impl tasks may hold steady. Advances
+//                  the task WITHOUT burning quota and WITHOUT closing FAIL→PASS
+//                  pairs (those need a green leg with exit 0 — only the full-green
+//                  checkpoint, or the end-of-P4 final suite, closes them).
+// The strong invariant is intact: the end-of-P4 final full suite and P5 still
+// require the WHOLE suite green. Only the per-task gate is relaxed.
+export function classifyCheckpoint({ ok, tag, steps, prevSteps }) {
+  if (ok) return { state: "green" };
+  if (!steps || !prevSteps) return { state: "red", reason: "no per-step baseline" };
+  const failingNow = Object.keys(steps).filter((k) => steps[k] === "FAIL");
+  const regressed = failingNow.filter((k) => prevSteps[k] === "PASS");
+  if (regressed.length) return { state: "red", regressed, reason: "regressed previously-green tier(s)" };
+  const flippedGreen = Object.keys(prevSteps).filter((k) => prevSteps[k] === "FAIL" && steps[k] === "PASS");
+  if (flippedGreen.length || tag !== "impl") {
+    return { state: "progress", flippedGreen, stillFailing: failingNow };
+  }
+  return { state: "red", stillFailing: failingNow, reason: "no forward progress" };
 }
 
 function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
@@ -531,7 +645,7 @@ function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
   for (const row of rqLedger.rows) {
     if (row.plan.task_ids.includes(task.id)) {
       row.implemented.checkpoint_run_ids.push(cp.run_id);
-      if (greenFiles) {
+      if (recordsImplementedFiles({ greenFiles, tag: task.tag })) {
         row.implemented.files = [...new Set([...row.implemented.files, ...committedFiles])];
       }
     }
@@ -562,12 +676,17 @@ async function fixLoop(ctx, state, wt) {
       "Do not commit; never touch openspec/, one-n-workflow/, AGENTS.md.",
       "Reply with the build-report JSON (task_id: \"T-FIX\").",
     ].join("\n");
+    const hints = drainHints(state.build);
+    const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
     const prompt = state.build.session_id
-      ? `<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
+      ? `${hintBlock}<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
       : buildPrompt({
           brief: loadBrief(ctx.briefsDir, "build"),
           files: [{ label: "artifacts/system-spec.json", content: readFileSync(ctx.paths.systemSpec, "utf8") }],
-          sections: [{ name: "verified-failures", content: notes.join("\n---\n") }],
+          sections: [
+            ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
+            { name: "verified-failures", content: notes.join("\n---\n") },
+          ],
           directive,
         });
     assertPinFresh(ctx); // B2 (grill #2): per-spawn, not per-boundary

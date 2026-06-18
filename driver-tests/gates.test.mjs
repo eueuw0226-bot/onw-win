@@ -15,8 +15,9 @@ import { join, dirname } from "node:path";
 
 import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
-import { canonicalJson, sha256Hex, writeJson } from "../driver/util.mjs";
+import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -477,4 +478,108 @@ test("adversarial: FAIL→PASS pair with inverted temporal order is caught", () 
   ctx.ledger.append("artifact_accept", { station: "p5", artifact: "rq-ledger", path: ctx.paths.rqLedger, sha256: sha256Hex(canonicalJson(tampered)), usage: null, window_log: null });
   const result = audit(ctx);
   assert.ok(failing(result, "run-citations").includes("fail-to-pass-pairs-honest"), renderBattery(result));
+});
+
+// Fix C — isTestFile recognizes co-located layouts, not just top-level tests/.
+test("regression (Fix C): isTestFile recognizes co-located tests, not just top-level tests/", () => {
+  // RMS co-located conventions
+  assert.equal(isTestFile("src/backend/src/modules/notification/notification.service.spec.ts"), true);
+  assert.equal(isTestFile("src/frontend/src/features/notification/__tests__/NotificationListPage.test.tsx"), true);
+  assert.equal(isTestFile("e2e/tests/f007-notification.spec.ts"), true);
+  assert.equal(isTestFile("src/backend/src/modules/notification/tests/notification-delete.service.spec.ts"), true);
+  // top-level layout still recognized (back-compat with pre-fix projects)
+  assert.equal(isTestFile("tests/backend/notification-delete.service.spec.ts"), true);
+  assert.equal(isTestFile("tests/calc.test.mjs"), true);
+  // win32 backslash paths normalized
+  assert.equal(isTestFile("src\\backend\\foo.service.spec.ts"), true);
+  // non-test source / docs must NOT be misclassified
+  assert.equal(isTestFile("src/backend/src/modules/notification/notification.service.ts"), false);
+  assert.equal(isTestFile("specs/api-contract.md"), false);
+  assert.equal(isTestFile("src/frontend/src/features/latest/Latest.tsx"), false); // "latest" must not match "test"
+  assert.equal(isTestFile("README.md"), false);
+});
+
+// Fix B — a [test] task's committed files are attributed even on its (expected)
+// FAIL leg, so a test-only RQ does not end P4 with an empty implemented.files.
+test("regression (Fix B): a [test]-task's files are attributed even on the FAIL leg", () => {
+  assert.equal(recordsImplementedFiles({ greenFiles: true, tag: "impl" }), true); // green impl → always
+  assert.equal(recordsImplementedFiles({ greenFiles: false, tag: "test" }), true); // red test-first leg → the fix
+  assert.equal(recordsImplementedFiles({ greenFiles: false, tag: "impl" }), false); // discarded failed impl attempt → not recorded
+});
+
+// Fix A — plan-stage-complete must exempt spec_only (doc-only) rows from the
+// test_refs requirement (they carry no tests by construction).
+test("regression (Fix A): a spec_only row with no test_refs passes plan-stage-complete", () => {
+  const { ctx, rqLedger } = makeLandedEvidence();
+  const tampered = structuredClone(rqLedger);
+  tampered.rows[1].spec_only = true; // doc-only RQ (driver-flagged at P3)
+  tampered.rows[1].plan.test_refs = []; // no tests by construction
+  writeJson(ctx.paths.rqLedger, tampered);
+  ctx.ledger.append("artifact_accept", { station: "p5", artifact: "rq-ledger", path: ctx.paths.rqLedger, sha256: sha256Hex(canonicalJson(tampered)), usage: null, window_log: null });
+  const result = audit(ctx);
+  assert.ok(
+    !failing(result, "rq-ledger").includes("plan-stage-complete"),
+    `spec_only rows must be exempt from the test_refs requirement:\n${renderBattery(result)}`,
+  );
+});
+
+test("regression (Fix A): a behavioral row with no test_refs still fails plan-stage-complete", () => {
+  const { ctx, rqLedger } = makeLandedEvidence();
+  const tampered = structuredClone(rqLedger);
+  tampered.rows[1].spec_only = false; // behavioral row
+  tampered.rows[1].plan.test_refs = []; // genuinely missing tests
+  writeJson(ctx.paths.rqLedger, tampered);
+  ctx.ledger.append("artifact_accept", { station: "p5", artifact: "rq-ledger", path: ctx.paths.rqLedger, sha256: sha256Hex(canonicalJson(tampered)), usage: null, window_log: null });
+  const result = audit(ctx);
+  assert.ok(
+    failing(result, "rq-ledger").includes("plan-stage-complete"),
+    `the exemption must stay narrow — behavioral rows still need test_refs:\n${renderBattery(result)}`,
+  );
+});
+
+// Fix D — the P4 checkpoint scopes to forward progress so a layered plan (all
+// [test] first, then per-tier [impl]) no longer deadlocks. parseStepResults reads
+// the fast-test per-step verdict line; classifyCheckpoint turns it into
+// green/progress/red. The strong invariant is preserved by the end-of-P4 final
+// suite and P5 (both still require the WHOLE suite green) — only the per-task gate
+// is relaxed.
+test("regression (Fix D): parseStepResults reads the fast-test marker, null otherwise", () => {
+  const stdout = "noise PASS FAIL\n[fast-test] steps-json: {\"backend jest\":\"PASS\",\"frontend vitest\":\"FAIL\"}\n[fast-test] overall: FAIL\n";
+  assert.deepEqual(parseStepResults(stdout), { "backend jest": "PASS", "frontend vitest": "FAIL" });
+  assert.equal(parseStepResults("node --test output, no marker"), null); // non-fast-test command → fall back
+  assert.equal(parseStepResults(""), null);
+});
+
+test("regression (Fix D): a layered backend [impl] advances on forward progress (the deadlock)", () => {
+  const afterTests = { "backend tsc": "FAIL", "backend jest": "FAIL", "frontend tsc": "PASS", "frontend vitest": "FAIL" };
+  const afterBackendImpl = { "backend tsc": "PASS", "backend jest": "PASS", "frontend tsc": "PASS", "frontend vitest": "FAIL" };
+  // the exact run-4 deadlock: backend done, frontend still waiting for a later task
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: afterBackendImpl, prevSteps: afterTests }).state, "progress");
+  // the next (frontend) impl turns the whole suite green
+  assert.equal(classifyCheckpoint({ ok: true, tag: "impl", steps: {}, prevSteps: afterBackendImpl }).state, "green");
+});
+
+test("regression (Fix D): regression and no-progress still count as RED; back-compat without the marker", () => {
+  const base = { "backend jest": "PASS", "frontend vitest": "FAIL" };
+  // breaking a previously-green tier → RED (the anti-regression guard)
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: { "backend jest": "FAIL", "frontend vitest": "FAIL" }, prevSteps: base }).state, "red");
+  // an [impl] that moves nothing forward → RED
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: base, prevSteps: base }).state, "red");
+  // no per-step data (non-fast-test project) → all-or-nothing, exactly as before
+  assert.equal(classifyCheckpoint({ ok: false, tag: "impl", steps: null, prevSteps: null }).state, "red");
+  assert.equal(classifyCheckpoint({ ok: true, tag: "impl", steps: null, prevSteps: null }).state, "green");
+});
+
+// Option A — a human hint typed at a T1 build-quota retry reaches the builder's
+// next window once and then clears (the channel for a Pilot/human diagnosis when
+// the builder loops red without ever reporting "blocked").
+test("regression (Option A): human hint renders and drains exactly once", () => {
+  assert.equal(renderHintContent(["set autoInsertSpace:false", "then re-run"]), "1. set autoInsertSpace:false\n2. then re-run");
+  assert.equal(renderHintContent([]), "");
+  assert.equal(renderHintContent(undefined), ""); // safe on missing input
+  const buildState = { pending_hints: ["recipient check must compare ids, not roles"] };
+  assert.deepEqual(drainHints(buildState), ["recipient check must compare ids, not roles"]);
+  assert.deepEqual(buildState.pending_hints, []); // consumed → not re-injected next window
+  assert.deepEqual(drainHints(buildState), []); // idempotent
+  assert.deepEqual(drainHints({}), []); // missing field is safe (old runs)
 });

@@ -97,6 +97,7 @@ if (steps.length === 0) {
 
 let failed = false;
 const summary = [];
+const stepResults = {};
 for (const step of steps) {
   process.stdout.write(`\n[fast-test] >>> ${step.name}\n`);
   const r = spawnSync(process.execPath, step.argv, { cwd: step.cwd, stdio: "inherit", env: process.env });
@@ -104,10 +105,19 @@ for (const step of steps) {
   const detail = r.error ? `spawn error: ${r.error.message}` : `exit ${r.status}`;
   process.stdout.write(`[fast-test] <<< ${step.name}: ${ok ? "PASS" : "FAIL"} (${detail})\n`);
   summary.push(`${ok ? "PASS" : "FAIL"}  ${step.name}  (${detail})`);
+  stepResults[step.name] = ok ? "PASS" : "FAIL";
   if (!ok) failed = true;
   // Keep going so one run surfaces ALL failing tiers (faster triage), instead of
   // stopping at the first red.
 }
 
-process.stdout.write(`\n[fast-test] summary:\n  ${summary.join("\n  ")}\n[fast-test] overall: ${failed ? "FAIL" : "PASS"}\n`);
+process.stdout.write(`\n[fast-test] summary:\n  ${summary.join("\n  ")}\n`);
+// Machine-readable per-step verdicts on ONE line with a unique prefix — the
+// driver's P4 checkpoint parses this to allow forward progress on a layered
+// plan (a backend [impl] turning the backend tier green while the frontend tier
+// still waits for a later task) WITHOUT requiring the whole suite green at
+// every intermediate task. Purely additive: the overall exit code is unchanged,
+// so any consumer that only reads exit status is unaffected.
+process.stdout.write(`[fast-test] steps-json: ${JSON.stringify(stepResults)}\n`);
+process.stdout.write(`[fast-test] overall: ${failed ? "FAIL" : "PASS"}\n`);
 process.exit(failed ? 1 : 0);

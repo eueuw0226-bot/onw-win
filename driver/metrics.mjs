@@ -19,7 +19,7 @@ export function assembleMetrics(ctx, state) {
       window_ms: 0,
       runs: 0,
       red_runs: 0,
-      verdicts: { pass: 0, fail: 0, expected_fail: 0, uncertain: 0 },
+      verdicts: { pass: 0, fail: 0, expected_fail: 0, progress: 0, uncertain: 0 },
     };
   }
   let budgetBreaches = 0;

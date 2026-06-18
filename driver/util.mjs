@@ -16,6 +16,22 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 
+// --- test-file classification ------------------------------------------
+// A path counts as a test if it lives in a conventional test dir
+// (tests/, test/, e2e/, __tests__/) OR carries a .spec./.test. suffix —
+// covering both top-level layouts AND co-located conventions (jest
+// rootDir:src *.spec.ts, vitest src/**/__tests__/*.test.tsx). Used by the
+// P4 [test]-task check and the P5 tests-touched signal so neither hard-codes
+// a single `tests/` layout. Path separators are normalized for win32.
+export function isTestFile(p) {
+  const s = String(p).replace(/\\/g, "/");
+  return (
+    /(^|\/)(tests?|e2e)\//.test(s) ||
+    /(^|\/)__tests__\//.test(s) ||
+    /\.(spec|test)\.[cm]?[jt]sx?$/.test(s)
+  );
+}
+
 // --- canonical JSON -----------------------------------------------------
 // Stable recursive key sort, no whitespace. Hash inputs MUST go through this.
 

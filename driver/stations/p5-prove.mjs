@@ -6,8 +6,8 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { recordRun } from "../recorder.mjs";
-import { readJson, writeJson } from "../util.mjs";
-import { diffVsBase, diffShaVsBase, diffTextVsBase } from "../worktree.mjs";
+import { readJson, writeJson, isTestFile } from "../util.mjs";
+import { diffVsBase, diffShaVsBase, diffTextVsBase, cleanAdvisoryOutputs } from "../worktree.mjs";
 import { verifyChain } from "../ledger.mjs";
 import { buildPrompt, loadBrief } from "../manifest.mjs";
 import { acceptArtifact, appendVerdict, pauseRun, runWindow, tamperPause, writeDigest, writeTrustArtifact } from "./common.mjs";
@@ -78,6 +78,11 @@ export async function run(ctx, state) {
       env: e2e.env,
     });
     console.log(`[onw]   p5 e2e (advisory): ${er.ok ? "green" : "RED (non-gating)"} (run ${er.run_id}, ${Math.round(er.duration_ms / 1000)}s)`);
+    // Fix F: clean the advisory e2e's disposable output so it can't trip the P6
+    // clean-tree check as a phantom untracked change. The run_id + log are
+    // already recorded as evidence; the HTML report is not ledger data.
+    const cleaned = cleanAdvisoryOutputs(wt.path, e2e.cleanup_dirs);
+    if (cleaned.length) console.log(`[onw]   p5 e2e: removed disposable output (${cleaned.join(", ")})`);
   }
 
   const osValidate = recordRun(ctx.ledger, ctx.evidenceDir, {
@@ -129,7 +134,7 @@ export async function run(ctx, state) {
   }
 
   const diff = diffVsBase(wt.path, wt.base_sha);
-  const testsTouched = diff.files.filter((f) => f.path.startsWith("tests/")).length;
+  const testsTouched = diff.files.filter((f) => isTestFile(f.path)).length;
 
   // --- blind semantic window: budgeted injection (B2 配給; G7: ≤400 行) ----
   // The prover gets a compact dossier, not raw artifacts: story quotes +

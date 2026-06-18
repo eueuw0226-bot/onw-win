@@ -7,7 +7,7 @@
 // Abandon = drop the worktree; the main tree stays untouched (atomic rollback).
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "./util.mjs";
 
@@ -58,7 +58,13 @@ export function createWorktree(repoRoot, changeId, baseRef = "HEAD") {
     if (head !== branch) {
       throw new Error(`worktree exists at ${path} but is on "${head}", expected "${branch}"`);
     }
-    const baseSha = git(path, "merge-base", branch, baseRef).trim();
+    // base_sha must be the ORIGINAL branch point, not the current tip. Running
+    // merge-base from the worktree resolves baseRef ("HEAD") to the branch tip,
+    // so every resume drifted base_sha forward to the latest commit — hiding
+    // earlier task commits from the P5 diff/testsTouched (false 0.79 T5) and
+    // under-reporting the P6 proven diff. Resolve it from the MAIN tree (HEAD =
+    // the unmoved baseline) so it returns the true divergence point. (pilot fix)
+    const baseSha = git(repoRoot, "merge-base", branch, baseRef).trim();
     return { path, branch, base_sha: baseSha, reused: true };
   }
   const baseSha = git(repoRoot, "rev-parse", baseRef).trim();
@@ -158,6 +164,14 @@ export function removeWorktree(repoRoot, changeId, { deleteBranch = false, nodeM
 
 // Uncommitted changes in the worktree (vs its HEAD): what the builder window
 // just did and the driver has not yet committed.
+// Compiler/build caches a tool emits as a side effect (e.g. *.tsbuildinfo from
+// `tsc --noEmit` when the project's tsconfig has incremental/composite). Used to
+// ignore UNTRACKED strays in the clean-tree checks — see uncommittedFiles below
+// and the P3 main-tree guard. Win32 separators normalized.
+export function isBuildCacheArtifact(p) {
+  return /\.tsbuildinfo$/.test(String(p).replace(/\\/g, "/"));
+}
+
 export function uncommittedFiles(wtPath) {
   // -uall expands untracked directories into individual files — the guard and
   // tamper evidence need exact paths, not a collapsed "dir/" entry.
@@ -171,7 +185,37 @@ export function uncommittedFiles(wtPath) {
       if (p.includes(" -> ")) p = p.split(" -> ")[1];
       if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
       return { path: p, status };
-    });
+    })
+    // Ignore UNTRACKED build-cache strays (e.g. *.tsbuildinfo a checkpoint's
+    // `tsc --noEmit` writes): never source, never committed, never part of the
+    // proven/landed diff — so they must not trip the P4 diff-guard or the P6
+    // clean check as phantom changes. Narrow by design (untracked + known cache
+    // extension), so any real surprise file still trips the strict check.
+    .filter((f) => !(f.status === "??" && isBuildCacheArtifact(f.path)));
+}
+
+// Remove disposable advisory-e2e output dirs from a worktree (Fix F). P5's
+// Playwright tier is non-gating and its output (playwright-report/,
+// test-results/) is regenerable junk — but if the target repo's .gitignore
+// doesn't list it, it surfaces as a phantom untracked change that trips the P6
+// clean-tree check (uncommittedFiles) as a false tamper. P5 cleans its own
+// output instead of relying on every target's .gitignore. Targeted by design:
+// only the named dirs are removed (best-effort), so any OTHER unexpected file
+// still trips the strict check. Returns the dirs actually removed.
+export function cleanAdvisoryOutputs(wtPath, dirs = ["playwright-report", "test-results"]) {
+  const removed = [];
+  for (const d of dirs) {
+    const p = join(wtPath, d);
+    if (!existsSync(p)) continue;
+    try {
+      rmSync(p, { recursive: true, force: true });
+      removed.push(d);
+    } catch {
+      // best-effort: a leftover here at worst re-surfaces as the original
+      // false-tamper, which is no worse than before this fix existed.
+    }
+  }
+  return removed;
 }
 
 // Cumulative diff of the change branch vs its base (committed work).
