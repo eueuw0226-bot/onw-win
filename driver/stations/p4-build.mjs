@@ -162,19 +162,8 @@ export async function run(ctx, state) {
     state.build.consecutive_red = 0;
     if (steps) state.build.last_steps = steps;
 
-    // close FAIL→PASS pairs
-    if (state.build.pending_reds.length) {
-      const rqLedger = readJson(ctx.paths.rqLedger);
-      for (const red of state.build.pending_reds) {
-        for (const row of rqLedger.rows) {
-          if (row.plan.task_ids.includes(red.task_id)) {
-            row.implemented.fail_to_pass.push({ red_run_id: red.run_id, green_run_id: cp.run_id });
-          }
-        }
-      }
-      writeTrustArtifact(ctx, "p4", "rq-ledger", ctx.paths.rqLedger, rqLedger);
-      state.build.pending_reds = [];
-    }
+    // close FAIL→PASS pairs against this full-green checkpoint (exit 0)
+    closePendingReds(ctx, state, cp.run_id);
 
     finishTask(ctx, state, wt, tasksPath, next, cp, { greenFiles: true });
   }
@@ -195,6 +184,11 @@ export async function run(ctx, state) {
       timeoutMs: test.timeout_ms,
     });
     if (fin.ok) {
+      // Finding 1: the FIRST full-green of P4 may be this final suite (e.g. the
+      // last task advanced on Bug-D "progress" and never produced a per-task
+      // full-green). Close any still-open FAIL→PASS pairs here, or P6's
+      // fail-to-pass-pairs-present gate fails on correct, green code.
+      closePendingReds(ctx, state, fin.run_id);
       appendVerdict(ctx.ledger, {
         station: "p4",
         subject_kind: "station",
@@ -551,6 +545,38 @@ export function recordsImplementedFiles({ greenFiles, tag }) {
   return Boolean(greenFiles) || tag === "test";
 }
 
+// Close any open FAIL→PASS pairs against a confirmed full-green run (exit 0).
+// A [test] task's red checkpoint is the FAIL leg (queued in state.build
+// .pending_reds); the PASS leg must be a run where the WHOLE suite is green.
+// That first full-green can arrive at three points: a per-task full-green
+// checkpoint, a fix-round green, OR the end-of-P4 final full suite. Bug D's
+// "progress" path advances tasks WITHOUT closing pairs (a partial-green
+// checkpoint is not a valid PASS leg), so when the first full-green is a
+// fix-round or the final suite, THOSE sites must close the pairs too — else the
+// FAIL→PASS evidence is never recorded and P6's fail-to-pass-pairs-present gate
+// fails on correct, green code (a deadlock the builder cannot fix). Idempotent:
+// a no-op when nothing is pending.
+function closePendingReds(ctx, state, greenRunId) {
+  if (!state.build.pending_reds.length) return;
+  const rqLedger = readJson(ctx.paths.rqLedger);
+  attachFailToPassPairs(rqLedger, state.build.pending_reds, greenRunId);
+  writeTrustArtifact(ctx, "p4", "rq-ledger", ctx.paths.rqLedger, rqLedger);
+  state.build.pending_reds = [];
+}
+
+// Pure mutation (exported for regression testing): push a FAIL→PASS pair onto
+// every RQ row whose plan owns the red's task, using greenRunId as the PASS leg.
+export function attachFailToPassPairs(rqLedger, pendingReds, greenRunId) {
+  for (const red of pendingReds ?? []) {
+    for (const row of rqLedger.rows ?? []) {
+      if (row.plan?.task_ids?.includes(red.task_id)) {
+        row.implemented.fail_to_pass.push({ red_run_id: red.run_id, green_run_id: greenRunId });
+      }
+    }
+  }
+  return rqLedger;
+}
+
 // Human-hint channel (Option A). When the builder keeps going red WITHOUT ever
 // reporting "blocked", the only pause is T1 (checkpoint/bounce quota), whose old
 // retry just reset the counter and looped the same session — a human who had
@@ -743,6 +769,9 @@ async function fixLoop(ctx, state, wt) {
       timeoutMs: test.timeout_ms,
     });
     if (cp.ok) {
+      // Finding 1: a fix-round green can be the first full-green of P4; close any
+      // still-open FAIL→PASS pairs here too (same reason as the final suite).
+      closePendingReds(ctx, state, cp.run_id);
       appendVerdict(ctx.ledger, {
         station: "p4",
         subject_kind: "task",

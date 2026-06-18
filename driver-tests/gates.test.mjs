@@ -17,7 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
-import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints } from "../driver/stations/p4-build.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -582,4 +582,35 @@ test("regression (Option A): human hint renders and drains exactly once", () => 
   assert.deepEqual(buildState.pending_hints, []); // consumed → not re-injected next window
   assert.deepEqual(drainHints(buildState), []); // idempotent
   assert.deepEqual(drainHints({}), []); // missing field is safe (old runs)
+});
+
+// Finding 1: Bug D's "progress" path advances [impl] tasks WITHOUT closing the
+// FAIL→PASS pairs queued by the earlier [test] tasks — it bets a LATER per-task
+// full-green checkpoint will close them. When the first full-green is instead a
+// fix-round or the end-of-P4 final suite, those sites must close the pairs too
+// (now they call closePendingReds → attachFailToPassPairs). Without it the pairs
+// are never recorded and P6's fail-to-pass-pairs-present gate fails on correct,
+// green code — the exact "can't land, keeps re-running" deadlock. This guards
+// the pairing logic is correct and parameterized by ANY green run id (the fix).
+test("regression (Finding 1): a full-green run closes pending FAIL→PASS pairs, parameterized by green run id (final-suite / fix-round)", () => {
+  const rqLedger = {
+    rows: [
+      { rq_id: "RQ-01", plan: { task_ids: ["T1", "T2"] }, implemented: { fail_to_pass: [] } },
+      { rq_id: "RQ-02", plan: { task_ids: ["T3"] }, implemented: { fail_to_pass: [] } },
+      { rq_id: "RQ-03", plan: { task_ids: ["T9"] }, implemented: { fail_to_pass: [] } }, // no red queued
+    ],
+  };
+  const pendingReds = [
+    { run_id: "run-red-T1", task_id: "T1" },
+    { run_id: "run-red-T3", task_id: "T3" },
+  ];
+  // the PASS leg here is the FINAL-SUITE run id — not a per-task checkpoint —
+  // the exact case the pre-fix code left unclosed.
+  attachFailToPassPairs(rqLedger, pendingReds, "run-final-green");
+
+  assert.deepEqual(rqLedger.rows[0].implemented.fail_to_pass, [{ red_run_id: "run-red-T1", green_run_id: "run-final-green" }]);
+  assert.deepEqual(rqLedger.rows[1].implemented.fail_to_pass, [{ red_run_id: "run-red-T3", green_run_id: "run-final-green" }]);
+  assert.deepEqual(rqLedger.rows[2].implemented.fail_to_pass, []); // a row whose tasks had no red checkpoint stays empty
+  // safe on empty / missing inputs (a green checkpoint with nothing pending)
+  assert.deepEqual(attachFailToPassPairs({ rows: [] }, [], "g").rows, []);
 });
