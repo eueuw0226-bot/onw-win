@@ -8,14 +8,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync, cpSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync, cpSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
 import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
-import { canonicalJson, sha256Hex, writeJson, isTestFile } from "../driver/util.mjs";
+import { canonicalJson, sha256Hex, writeJson, isTestFile, canonicalPath, keyPath } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
 import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs } from "../driver/stations/p4-build.mjs";
 
@@ -582,6 +582,31 @@ test("regression (Option A): human hint renders and drains exactly once", () => 
   assert.deepEqual(buildState.pending_hints, []); // consumed → not re-injected next window
   assert.deepEqual(drainHints(buildState), []); // idempotent
   assert.deepEqual(drainHints({}), []); // missing field is safe (old runs)
+});
+
+// Regression (false T4 at the P3 decide boundary): the per-run HMAC key is
+// addressed by sha256(repoRoot), and repoRoot = process.cwd(). On Windows the
+// SAME directory yields different cwd STRINGS (D:\rms vs D:\RMS) depending on
+// how each shell launched, so an agent-driven start/resume and a human TTY
+// `decide` signed ONE ledger chain with TWO keys → no single key verified it →
+// a false tamper that wedged the run. canonicalPath() collapses the spellings to
+// one on-disk truth, so every subcommand derives ONE key. Guards that invariant.
+test("regression (false T4): canonicalPath collapses path spellings so one directory = one HMAC key", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-canon-"));
+  const real = realpathSync.native(dir);
+  // a different STRING for the SAME directory (cross-platform: trailing "/.")
+  assert.equal(canonicalPath(join(dir, ".")), real);
+  assert.equal(canonicalPath(dir), real);
+  // ⇒ identical key fingerprint regardless of how the path was spelled
+  assert.equal(keyPath(canonicalPath(join(dir, ".")), "c"), keyPath(canonicalPath(dir), "c"));
+  // win32: the ACTUAL bug — D:\rms vs D:\RMS casing must also collapse
+  if (process.platform === "win32") {
+    assert.equal(canonicalPath(dir.toUpperCase()), canonicalPath(dir.toLowerCase()));
+    assert.equal(keyPath(canonicalPath(dir.toUpperCase()), "c"), keyPath(canonicalPath(dir.toLowerCase()), "c"));
+  }
+  // a path that cannot be resolved (removed mid-run) falls back to itself, no throw
+  const gone = join(dir, "does-not-exist-xyz");
+  assert.equal(canonicalPath(gone), gone);
 });
 
 // Finding 1: Bug D's "progress" path advances [impl] tasks WITHOUT closing the

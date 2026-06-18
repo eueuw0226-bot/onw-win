@@ -14,7 +14,7 @@ import { verifyChain } from "../driver/ledger.mjs";
 import { loadPack, runBattery, renderBattery } from "../driver/gates/index.mjs";
 import { renderStatus, renderArtifact } from "../driver/render.mjs";
 import { verifyFrameworkPin } from "../driver/stations/common.mjs";
-import { readJson, readTextOr } from "../driver/util.mjs";
+import { readJson, readTextOr, canonicalPath } from "../driver/util.mjs";
 import { git } from "../driver/worktree.mjs";
 
 const argv = process.argv.slice(2);
@@ -40,7 +40,11 @@ function repoRoot() {
     console.error("onw: run from the target project root (one-n-workflow/policy.json not found)");
     process.exit(2);
   }
-  return root;
+  // Canonicalize the cwd so every subcommand (start/resume/decide/status) maps
+  // the SAME directory to ONE per-run HMAC key, regardless of how each shell
+  // spelled the path (D:\rms vs D:\RMS). Without this, an agent-driven driver
+  // and a human TTY `decide` sign one chain with two keys → false T4 tamper.
+  return canonicalPath(root);
 }
 
 function flag(name) {

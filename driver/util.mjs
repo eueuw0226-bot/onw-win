@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -193,6 +194,25 @@ function walk(root, dir, out, exclude) {
 // The HMAC key lives OUTSIDE the target repo (agent write surfaces never
 // include it). Honest boundary: this is tamper-evident, not tamper-proof
 // (blueprint §6.5).
+
+// Canonical on-disk form of a path: the filesystem's TRUE spelling (real casing
+// + canonical separators). The per-run HMAC key is addressed by
+// sha256(repoRoot) (keyPath below), and repoRoot is process.cwd() — which on
+// Windows yields different STRINGS for the same directory depending on how the
+// shell was launched (D:\rms vs D:\RMS vs /d/rms). An agent-driven `start`
+// /`resume` (cwd → D:\RMS) and a human TTY `decide` (cwd → D:\rms) would then
+// sign ONE ledger chain with TWO different keys → no single key verifies the
+// chain → a false T4 tamper that wedges the run irrecoverably (only abort left).
+// Canonicalizing the cwd at the source collapses every spelling to one key.
+// realpathSync.native returns the on-disk casing; falls back to the raw path if
+// it cannot resolve (e.g. the dir was removed mid-run) so callers never throw.
+export function canonicalPath(p) {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
 
 export function keyDir() {
   return join(process.env.ONW_KEY_DIR || join(homedir(), ".onw"), "keys");
