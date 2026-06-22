@@ -17,7 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile, canonicalPath, keyPath } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
-import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs, loadConventions } from "../driver/stations/p4-build.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs, loadConventions, runDiagnostician } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -656,4 +656,26 @@ test("regression (conventions channel): loadConventions reads the project file; 
   assert.equal(loadConventions({ policy: { project: {} } }), null); // no conventions key
   assert.equal(loadConventions({ policy: {} }), null); // no project
   assert.equal(loadConventions({}), null); // no policy — never throws
+});
+
+// Auto-diagnostician: on a quota-trip the driver spawns a read-only window that
+// drafts a hint into pending_hints, so the human only chooses retry. Guarded by
+// policy.windows.auto_diagnose (default on; false disables) and by needing a
+// worktree. Both short-circuits must return null WITHOUT spawning a window — the
+// safe, no-op paths a unit test can pin (a real diagnosis needs an adapter).
+test("regression (auto-diagnostician): runDiagnostician no-ops (null) when disabled or no worktree", async () => {
+  // disabled by policy ⇒ null, never spawns
+  assert.equal(
+    await runDiagnostician({ policy: { windows: { auto_diagnose: false } } }, { worktree: { path: "/tmp/x" } }, { feedback: "red", label: "d" }),
+    null,
+  );
+  // enabled but no worktree ⇒ null (nothing to inspect)
+  assert.equal(
+    await runDiagnostician({ policy: { windows: { auto_diagnose: true } } }, { worktree: null }, { feedback: "red", label: "d" }),
+    null,
+  );
+  assert.equal(
+    await runDiagnostician({ policy: { windows: { auto_diagnose: true } } }, {}, { feedback: "red", label: "d" }),
+    null,
+  );
 });

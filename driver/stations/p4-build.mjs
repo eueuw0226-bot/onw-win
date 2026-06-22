@@ -68,7 +68,7 @@ export async function run(ctx, state) {
       continue;
     }
     if (result.redFeedback) {
-      const quota = bumpRed(ctx, state, result.redFeedback);
+      const quota = await bumpRed(ctx, state, result.redFeedback);
       if (quota.paused) return quota;
       continue;
     }
@@ -144,7 +144,7 @@ export async function run(ctx, state) {
         note: cls.regressed?.length ? `regressed previously-green tier(s): ${cls.regressed.join(", ")}` : (cls.reason ?? ""),
       });
       const regressNote = cls.regressed?.length ? ` — REGRESSED previously-green tier(s): ${cls.regressed.join(", ")}` : "";
-      const quota = bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code})${regressNote}:\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
+      const quota = await bumpRed(ctx, state, `checkpoint ${cp.run_id} RED (exit ${cp.exit_code})${regressNote}:\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
       if (quota.paused) return quota;
       continue;
     }
@@ -205,7 +205,7 @@ export async function run(ctx, state) {
       verdict: "fail",
       run_ids: [fin.run_id],
     });
-    const quota = bumpRed(ctx, state, `final full suite RED (run ${fin.run_id}):\n${tail(fin.stdout + "\n" + fin.stderr, 30)}`);
+    const quota = await bumpRed(ctx, state, `final full suite RED (run ${fin.run_id}):\n${tail(fin.stdout + "\n" + fin.stderr, 30)}`);
     if (quota.paused) return quota;
     state.build.fix_notes.push(`final full suite red: ${tail(fin.stdout + "\n" + fin.stderr, 25)}`);
     const fixed = await fixLoop(ctx, state, wt);
@@ -519,25 +519,104 @@ function protectedPathPause(ctx, state, files) {
   });
 }
 
-function bumpRed(ctx, state, feedback) {
+async function bumpRed(ctx, state, feedback) {
   state.build.consecutive_red += 1;
   state.build.total_red += 1;
   state.build.last_feedback = feedback;
   saveState(ctx, state);
   const q = ctx.policy.quotas;
   if (state.build.consecutive_red >= q.checkpoint_consecutive_red || state.build.total_red >= q.checkpoint_total_red) {
+    // Auto-diagnostician: on quota exhaustion, draft a hint for the human to
+    // rubber-stamp (queued into pending_hints; surfaced in the pause-report).
+    const autoHint = await runDiagnostician(ctx, state, { feedback, label: `p4-diagnose-${state.build.total_red}` });
+    if (autoHint) {
+      state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+      saveState(ctx, state);
+    }
     return pauseRun(ctx, state, {
       trigger: "T1",
       kind: "checkpoint-quota",
       reason: `checkpoint quota exhausted (consecutive ${state.build.consecutive_red}/${q.checkpoint_consecutive_red}, total ${state.build.total_red}/${q.checkpoint_total_red})`,
-      details: feedback.split("\n").slice(0, 25),
+      details: [
+        ...(autoHint ? [`auto-diagnosis (queued — choose retry to apply, or type your own reason to add another):`, autoHint, "—"] : []),
+        ...feedback.split("\n").slice(0, 25),
+      ],
       options: [
-        { id: "retry", label: "retry — the builder continues; the 'reason' you type is injected into its next attempt as a human hint (state your root-cause fix there)" },
+        {
+          id: "retry",
+          label: autoHint
+            ? "retry — an auto-diagnosed hint is already queued for the builder; just choose retry (a 'reason' you type is added alongside it)"
+            : "retry — the builder continues; the 'reason' you type is injected into its next attempt as a human hint (state your root-cause fix there)",
+        },
         { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
       ],
     });
   }
   return { paused: false };
+}
+
+// Auto-diagnostician (the human's rubber-stamp shortcut). When the builder
+// exhausts its self-fix quota WITHOUT solving the failure, the only recourse was
+// a human hand-diagnosing the red log + worktree and typing a hint. This spawns
+// a fresh READ-ONLY window the moment the quota trips: it investigates the
+// worktree (may read any file, run tests) and returns ONE concrete hint, queued
+// into pending_hints so the human only has to choose `retry` (no reason to type)
+// and the builder gets the diagnosis on its next attempt. Guidance, not
+// authority: the human still authorizes retry (TTY) and the driver still re-runs
+// the checkpoint as evidence (a wrong hint just goes red again, with a human gate
+// before every cycle — never an unbounded auto-loop). Gated by
+// policy.windows.auto_diagnose (default on; set false to disable). Returns the
+// hint string, or null (disabled / no worktree / window failed / invalid output).
+export async function runDiagnostician(ctx, state, { feedback, label }) {
+  if (ctx.policy.windows?.auto_diagnose === false) return null;
+  const wtPath = state.worktree?.path;
+  if (!wtPath) return null;
+  let tasks = [];
+  try {
+    tasks = parseTasks(readFileSync(join(wtPath, "openspec", "changes", ctx.changeId, "tasks.md"), "utf8"));
+  } catch {
+    // best-effort context; the diagnostician can still investigate the worktree
+  }
+  const conventions = loadConventions(ctx);
+  const directive = [
+    "The builder exhausted its self-fix quota without making the checkpoint green.",
+    "Diagnose the ROOT CAUSE of the repeated failure. You are READ-ONLY: read any file in the worktree and run the test suite to investigate, but change nothing.",
+    'End with ONLY this JSON (no prose, no fences): {"root_cause":"...","hint":"..."}',
+    "The hint must name the file(s) and the exact change for the builder's next attempt — not 'fix the test'. Never tell it to weaken or delete tests.",
+  ].join("\n");
+  const prompt = buildPrompt({
+    brief: loadBrief(ctx.briefsDir, "diagnose"),
+    files: [],
+    sections: [
+      ...(conventions ? [{ name: "project-conventions", content: `${CONVENTIONS_PREAMBLE}\n${conventions}` }] : []),
+      { name: "failing-checkpoint", content: feedback || "(no failure tail captured)" },
+      ...(tasks.length ? [{ name: "tasks", content: recitation(tasks, null) }] : []),
+    ],
+    directive,
+  });
+  const schemaPath = join(ctx.schemasDir, "diagnose-report.schema.json");
+  assertPinFresh(ctx);
+  const { spawnWindow } = getAdapter(ctx.policy);
+  let res;
+  try {
+    res = await spawnWindow({
+      prompt,
+      cwd: wtPath,
+      sandbox: "read-only",
+      outputSchemaPath: null, // in-code validation (same rationale as buildWindow)
+      resumeSessionId: null,
+      model: ctx.policy.windows?.model ?? null,
+      timeoutMs: ctx.policy.windows?.timeout_ms ?? 1_800_000,
+      logPath: join(ctx.paths.windowsDir, `${label}.log`),
+    });
+  } catch {
+    return null; // a diagnostician failure must never block the pause it precedes
+  }
+  const report = res.ok ? res.lastJson : null;
+  const problems = report ? validate(report, readJson(schemaPath)) : ["no JSON final message"];
+  appendWindowEvent(ctx, { station: "p4", label, res, schemaOk: res.ok && problems.length === 0, promptLines: prompt.split("\n").length });
+  if (!report || problems.length || !report.hint) return null;
+  return String(report.hint).trim() || null;
 }
 
 // A [test] task is red-by-design under test-first (it carries the FAIL leg), so
@@ -713,12 +792,21 @@ async function fixLoop(ctx, state, wt) {
   const test = ctx.policy.project.test;
   while (state.build.fix_notes.length) {
     if (state.build.bounces > (ctx.policy.quotas.bounce_max ?? 2)) {
+      const autoHint = await runDiagnostician(ctx, state, {
+        feedback: state.build.last_feedback ?? state.build.fix_notes.join("\n---\n") ?? "repeated fix rounds failed",
+        label: `p4-diagnose-bounce-${state.build.bounces}`,
+      });
+      if (autoHint) {
+        state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+        saveState(ctx, state);
+      }
       return pauseRun(ctx, state, {
         trigger: "T1",
         kind: "bounce-quota",
         reason: `bounce quota exhausted (${state.build.bounces})`,
+        details: autoHint ? ["auto-diagnosis (queued — choose retry to apply):", autoHint] : [],
         options: [
-          { id: "retry", label: "allow one more fix round" },
+          { id: "retry", label: autoHint ? "allow one more fix round — an auto-diagnosed hint is queued for the builder" : "allow one more fix round" },
           { id: "abort", label: "abort the run" },
         ],
       });
@@ -823,7 +911,7 @@ async function fixLoop(ctx, state, wt) {
       verdict: "fail",
       run_ids: [cp.run_id],
     });
-    const quota = bumpRed(ctx, state, `fix checkpoint RED (run ${cp.run_id}):\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
+    const quota = await bumpRed(ctx, state, `fix checkpoint RED (run ${cp.run_id}):\n${tail(cp.stdout + "\n" + cp.stderr, 30)}`);
     if (quota.paused) return quota;
     state.build.fix_notes.push(`still red after fix round ${n}: ${tail(cp.stdout + "\n" + cp.stderr, 20)}`);
   }

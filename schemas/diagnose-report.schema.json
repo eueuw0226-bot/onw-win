@@ -1,0 +1,10 @@
+{
+  "$comment": "P4 auto-diagnostician final message. A read-only window's root-cause analysis of a quota-tripping checkpoint failure. The hint is queued into pending_hints and injected into the builder's next window as guidance — the driver still re-runs the checkpoint as evidence.",
+  "type": "object",
+  "properties": {
+    "root_cause": { "type": "string", "minLength": 1 },
+    "hint": { "type": "string", "minLength": 1 }
+  },
+  "required": ["root_cause", "hint"],
+  "additionalProperties": false
+}
