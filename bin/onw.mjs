@@ -26,7 +26,7 @@ function usage() {
 usage:
   onw start <change-id> --story <file> [--mode step]
   onw status [<change-id>]
-  onw decide <change-id>
+  onw decide <change-id> [--reason-file <file>]   --reason-file: read the reason/hint from a file (multi-line safe; no TTY paste)
   onw resume <change-id>
   onw render <change-id> <artifact>     artifacts: system-spec|impact-map|risk|rq-ledger|preflight|metrics|prove-report
   onw verify-chain <change-id>
@@ -208,7 +208,25 @@ async function main() {
       const reasonPrompt = buildQuota
         ? "hint for the builder's next attempt — your root-cause fix is injected into its session (optional but recommended): "
         : "reason (optional, recorded): ";
-      let reason = (await rl.question(reasonPrompt)).trim();
+      // --reason-file: read the reason/hint from a file instead of the readline
+      // prompt. readline submits on the first newline (so a multi-line pasted
+      // hint truncates and the overflow lines fall through to the shell — both
+      // annoying and dangerous); a file is multi-line safe. The choice above is
+      // still typed interactively (human TTY authority unchanged).
+      const reasonFile = flag("--reason-file");
+      let reason;
+      if (reasonFile) {
+        try {
+          reason = readFileSync(resolve(root, reasonFile), "utf8").trim();
+        } catch {
+          rl.close();
+          console.error(`onw: --reason-file not readable: ${reasonFile}`);
+          process.exit(2);
+        }
+        console.error(`[onw] reason read from ${reasonFile} (${reason.length} chars) — no manual paste needed`);
+      } else {
+        reason = (await rl.question(reasonPrompt)).trim();
+      }
       if (pause.trigger === "T5" && choice === "accept" && !reason) {
         while (!reason) reason = (await rl.question("T5 accept REQUIRES a reason: ")).trim();
       }
