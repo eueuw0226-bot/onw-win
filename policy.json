@@ -7,6 +7,10 @@
       "argv": ["node", "{ow}/tools/fast-test/run.mjs"],
       "timeout_ms": 300000
     },
+    "conventions": {
+      "$comment": "OPTIONAL project-conventions channel. A path to a target-authored markdown file ({ow}/{repo} resolved in loadCtx) holding this repo's stack-specific HOW — the framework/test idioms the spec does not encode (e.g. Antd inserts a CJK space into 2-char button labels so getByRole name queries fail; icon-only buttons need an explicit aria-label; testing-library queries by role+name matching the i18n label; where i18n keys live; entity field names). The driver loads it (from the main tree, not the worktree) and injects it as an authoritative <project-conventions> block into EVERY P4 build and fix window, so the builder writes convention-correct code/tests on the FIRST attempt instead of rediscovering quirks via red checkpoints. Re-injected each window (not drained, unlike a human hint). null / missing file ⇒ no block (behaves exactly as before). Example: \"{repo}/.onw/conventions.md\".",
+      "path": null
+    },
     "e2e": {
       "$comment": "MVP e2e tier (ADVISORY). The driver runs this at P5 on M/L tracks only, AFTER the fast suite is green — it records a `run` event as NON-GATING evidence (no verdict appended; never bounces P5, never burns the red quota, never blocks P6). A red / flaky / env-not-up e2e is therefore harmless here: this is the 'learn if e2e runs stably in the worktree' phase before it earns teeth. Browsers resolve from the machine-global Playwright cache (`npx playwright install` once). If the project's playwright.config lives under e2e/, append [\"--config\", \"e2e/playwright.config.ts\"] to argv. Set enable=false (or remove this key) to skip. Promote to gating only after observing flakiness across several real changes.",
       "enable": true,

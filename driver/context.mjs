@@ -25,6 +25,13 @@ export function loadCtx(repoRoot, changeId, { createKey = true } = {}) {
     for (const k of ["test", "test_targeted", "e2e"]) {
       if (policy.project[k]?.argv) policy.project[k].argv = subPlaceholders(policy.project[k].argv);
     }
+    // conventions.path is a single path string (not an argv) — resolve {ow}/{repo}
+    // so the project-conventions file can live anywhere and load from any cwd.
+    if (typeof policy.project.conventions?.path === "string") {
+      policy.project.conventions.path = policy.project.conventions.path
+        .replaceAll("{ow}", owRoot)
+        .replaceAll("{repo}", repoRoot);
+    }
   }
   const key = createKey ? loadOrCreateKey(repoRoot, changeId) : loadKeyIfPresent(repoRoot, changeId);
   const ledger = key ? new Ledger(join(evidenceDir, "ledger.jsonl"), key) : null;

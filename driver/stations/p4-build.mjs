@@ -296,6 +296,10 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
   const hints = drainHints(state.build);
   const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
 
+  // static project conventions — re-injected every window (not drained)
+  const conventions = loadConventions(ctx);
+  const conventionsBlock = conventions ? `<project-conventions>\n${CONVENTIONS_PREAMBLE}\n${conventions}\n</project-conventions>\n\n` : "";
+
   let prompt;
   let resumeId = state.build.session_id;
 
@@ -339,6 +343,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
         },
       ],
       sections: [
+        ...(conventions ? [{ name: "project-conventions", content: `${CONVENTIONS_PREAMBLE}\n${conventions}` }] : []),
         ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
         ...(unconsumed.length
           ? [{ name: "human-answers", content: unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n") }]
@@ -349,7 +354,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
     });
   } else {
     const fb = state.build.last_feedback ? `<checkpoint-feedback>\n${state.build.last_feedback}\n</checkpoint-feedback>\n\n` : "";
-    prompt = `${hintBlock}${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
+    prompt = `${conventionsBlock}${hintBlock}${answersBlock}${fb}<tasks-recitation>\n${recitation(tasks, task)}\n</tasks-recitation>\n\n<directive>\n${directive}\n</directive>`;
   }
   state.build.last_feedback = null;
   // D7: the injected allow-list — a fresh session is rationed the spec⋈impact
@@ -601,6 +606,30 @@ export function drainHints(buildState) {
   return hints;
 }
 
+// Project-conventions channel. The builder enters P4 with the build brief
+// (generic) + spec⋈impact (WHAT) + the task list — but NOTHING about the
+// project's stack-specific HOW: framework/test idioms invisible in the spec
+// (e.g. Antd inserts a CJK space into button labels, icon buttons need an
+// aria-label, testing-library queries by role+name, where i18n keys live). Left
+// to discover those by trial, the builder trips the same frontend checkpoint
+// quota every run. policy.project.conventions points at a target-authored file
+// injected as an authoritative <project-conventions> block into EVERY build/fix
+// window (re-injected each window, unlike hints which drain once — conventions
+// are always relevant). Optional: unset / missing file ⇒ no block (unchanged).
+export const CONVENTIONS_PREAMBLE =
+  "Authoritative project conventions for THIS repo's stack — follow them as you write code and tests (they encode idioms the spec does not, e.g. component/test-framework quirks). They are not optional style notes:";
+
+export function loadConventions(ctx) {
+  const p = ctx?.policy?.project?.conventions?.path;
+  if (!p || typeof p !== "string") return null;
+  try {
+    const txt = readFileSync(p, "utf8").trim();
+    return txt || null;
+  } catch {
+    return null; // missing/unreadable ⇒ behave exactly as before
+  }
+}
+
 // Parse the fast-test per-step verdict line (`[fast-test] steps-json: {...}`)
 // out of a checkpoint's stdout. Returns the step→PASS/FAIL map, or null when the
 // marker is absent — i.e. the project's test command is NOT the fast-test
@@ -704,12 +733,15 @@ async function fixLoop(ctx, state, wt) {
     ].join("\n");
     const hints = drainHints(state.build);
     const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
+    const conventions = loadConventions(ctx);
+    const conventionsBlock = conventions ? `<project-conventions>\n${CONVENTIONS_PREAMBLE}\n${conventions}\n</project-conventions>\n\n` : "";
     const prompt = state.build.session_id
-      ? `${hintBlock}<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
+      ? `${conventionsBlock}${hintBlock}<verified-failures>\n${notes.join("\n---\n")}\n</verified-failures>\n\n<directive>\n${directive}\n</directive>`
       : buildPrompt({
           brief: loadBrief(ctx.briefsDir, "build"),
           files: [{ label: "artifacts/system-spec.json", content: readFileSync(ctx.paths.systemSpec, "utf8") }],
           sections: [
+            ...(conventions ? [{ name: "project-conventions", content: `${CONVENTIONS_PREAMBLE}\n${conventions}` }] : []),
             ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
             { name: "verified-failures", content: notes.join("\n---\n") },
           ],

@@ -17,7 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile, canonicalPath, keyPath } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
-import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs } from "../driver/stations/p4-build.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs, loadConventions } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -638,4 +638,22 @@ test("regression (Finding 1): a full-green run closes pending FAIL→PASS pairs,
   assert.deepEqual(rqLedger.rows[2].implemented.fail_to_pass, []); // a row whose tasks had no red checkpoint stays empty
   // safe on empty / missing inputs (a green checkpoint with nothing pending)
   assert.deepEqual(attachFailToPassPairs({ rows: [] }, [], "g").rows, []);
+});
+
+// Project-conventions channel: the builder enters P4 with no project-specific
+// HOW (Antd CJK autoInsertSpace, icon-button aria-label, testing-library query
+// idioms), so it rediscovers them via red checkpoints every run and trips the
+// frontend quota. loadConventions reads a target-authored file (resolved
+// policy.project.conventions.path) that the driver injects into every build/fix
+// window so the builder writes convention-correct code on the first attempt.
+test("regression (conventions channel): loadConventions reads the project file; null when unset/missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-conv-"));
+  const f = join(dir, "conventions.md");
+  writeFileSync(f, "# conventions\n- icon buttons need aria-label\n");
+  assert.equal(loadConventions({ policy: { project: { conventions: { path: f } } } }), "# conventions\n- icon buttons need aria-label");
+  assert.equal(loadConventions({ policy: { project: { conventions: { path: join(dir, "nope.md") } } } }), null); // missing file
+  assert.equal(loadConventions({ policy: { project: { conventions: { path: null } } } }), null); // unset path
+  assert.equal(loadConventions({ policy: { project: {} } }), null); // no conventions key
+  assert.equal(loadConventions({ policy: {} }), null); // no project
+  assert.equal(loadConventions({}), null); // no policy — never throws
 });
