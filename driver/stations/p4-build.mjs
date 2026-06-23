@@ -519,17 +519,62 @@ function protectedPathPause(ctx, state, files) {
   });
 }
 
+// Decide what a no-forward-progress red should do, given the streak counters and
+// quotas. Pure (no I/O) so it is unit-tested directly; bumpRed wires the effects.
+//   "auto"     — within auto_diagnose_before_pause and under the total cap: spawn
+//                a read-only diagnosis and let the builder retry ONCE with it, no
+//                human pause.
+//   "pause"    — the auto budget is spent, or the consecutive/total quota tripped:
+//                pause for a human (T1).
+//   "continue" — auto disabled (maxAuto 0) and no quota tripped yet: the legacy
+//                blind retry until checkpoint_consecutive_red/total fires.
+// Only genuine no-progress reds ever reach here (test-first / forward-progress
+// reds reset the streak), so "auto" never lands on a TDD red leg.
+export function planRed({ consecutiveRed, totalRed, maxAuto, consecutiveQuota, totalQuota }) {
+  if (totalRed >= totalQuota) return "pause"; // global backstop
+  if (maxAuto > 0 && consecutiveRed <= maxAuto) return "auto";
+  if (consecutiveRed >= consecutiveQuota || (maxAuto > 0 && consecutiveRed > maxAuto)) return "pause";
+  return "continue";
+}
+
 async function bumpRed(ctx, state, feedback) {
   state.build.consecutive_red += 1;
   state.build.total_red += 1;
   state.build.last_feedback = feedback;
+  if (state.build.consecutive_red === 1) state.build.last_auto_hint = null; // start of a fresh red streak
   saveState(ctx, state);
   const q = ctx.policy.quotas;
-  if (state.build.consecutive_red >= q.checkpoint_consecutive_red || state.build.total_red >= q.checkpoint_total_red) {
-    // Auto-diagnostician: on quota exhaustion, draft a hint for the human to
-    // rubber-stamp (queued into pending_hints; surfaced in the pause-report).
+  const maxAuto = q.auto_diagnose_before_pause ?? 0;
+  const plan = planRed({
+    consecutiveRed: state.build.consecutive_red,
+    totalRed: state.build.total_red,
+    maxAuto,
+    consecutiveQuota: q.checkpoint_consecutive_red,
+    totalQuota: q.checkpoint_total_red,
+  });
+
+  // Automatic self-repair before any human pause. The first stuck red(s) earn a
+  // read-only diagnosis + ONE informed retry instead of a blind one: the hint is
+  // queued into pending_hints (drained into the builder's next window) and we
+  // return WITHOUT pausing. A null hint (auto_diagnose off / window failed) is not
+  // fatal — we retry once more and the next red re-plans into a pause.
+  if (plan === "auto") {
     const autoHint = await runDiagnostician(ctx, state, { feedback, label: `p4-diagnose-${state.build.total_red}` });
     if (autoHint) {
+      state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+      state.build.last_auto_hint = autoHint;
+      saveState(ctx, state);
+      console.log(`[onw]   checkpoint red — auto-diagnosed (${state.build.consecutive_red}/${maxAuto}), retrying without a human pause`);
+    }
+    return { paused: false };
+  }
+
+  if (plan === "pause") {
+    // Surface the auto-diagnosis already tried this streak (if any) so the human
+    // gives a DIFFERENT root cause; else draft one now (legacy quota-trip path).
+    const tried = state.build.last_auto_hint;
+    const autoHint = tried ?? (await runDiagnostician(ctx, state, { feedback, label: `p4-diagnose-${state.build.total_red}` }));
+    if (autoHint && !tried) {
       state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
       saveState(ctx, state);
     }
@@ -538,21 +583,28 @@ async function bumpRed(ctx, state, feedback) {
       kind: "checkpoint-quota",
       reason: `checkpoint quota exhausted (consecutive ${state.build.consecutive_red}/${q.checkpoint_consecutive_red}, total ${state.build.total_red}/${q.checkpoint_total_red})`,
       details: [
-        ...(autoHint ? [`auto-diagnosis (queued — choose retry to apply, or type your own reason to add another):`, autoHint, "—"] : []),
+        ...(tried
+          ? ["auto-diagnosis already tried — the retry was still RED; type a DIFFERENT root-cause:", tried, "—"]
+          : autoHint
+            ? ["auto-diagnosis (queued — choose retry to apply, or type your own reason to add another):", autoHint, "—"]
+            : []),
         ...feedback.split("\n").slice(0, 25),
       ],
       options: [
         {
           id: "retry",
-          label: autoHint
-            ? "retry — an auto-diagnosed hint is already queued for the builder; just choose retry (a 'reason' you type is added alongside it)"
-            : "retry — the builder continues; the 'reason' you type is injected into its next attempt as a human hint (state your root-cause fix there)",
+          label: tried
+            ? "retry — the auto-diagnosis above already failed; the 'reason' you type is injected as a fresh human hint (give a DIFFERENT root-cause fix)"
+            : autoHint
+              ? "retry — an auto-diagnosed hint is already queued for the builder; just choose retry (a 'reason' you type is added alongside it)"
+              : "retry — the builder continues; the 'reason' you type is injected into its next attempt as a human hint (state your root-cause fix there)",
         },
         { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
       ],
     });
   }
-  return { paused: false };
+
+  return { paused: false }; // "continue" — legacy blind retry until the quota trips
 }
 
 // Auto-diagnostician (the human's rubber-stamp shortcut). When the builder

@@ -17,7 +17,7 @@ import { loadCtx } from "../driver/context.mjs";
 import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver/gates/index.mjs";
 import { canonicalJson, sha256Hex, writeJson, isTestFile, canonicalPath, keyPath } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
-import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs, loadConventions, runDiagnostician } from "../driver/stations/p4-build.mjs";
+import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs, loadConventions, runDiagnostician, planRed } from "../driver/stations/p4-build.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -678,4 +678,24 @@ test("regression (auto-diagnostician): runDiagnostician no-ops (null) when disab
     await runDiagnostician({ policy: { windows: { auto_diagnose: true } } }, {}, { feedback: "red", label: "d" }),
     null,
   );
+});
+
+// planRed: the pure decision behind bumpRed — does a no-forward-progress red get
+// an automatic diagnose+retry, a human pause, or a legacy blind retry. Only true
+// no-progress reds reach it, so "auto" never lands on a TDD red leg.
+test("regression (early auto-diagnose): planRed routes the red streak correctly", () => {
+  const Q = { consecutiveQuota: 3, totalQuota: 10 };
+  // default config (auto_diagnose_before_pause = 1): first stuck red auto-retries,
+  // the second pauses for a human — NOT a blind streak up to 3.
+  assert.equal(planRed({ consecutiveRed: 1, totalRed: 1, maxAuto: 1, ...Q }), "auto");
+  assert.equal(planRed({ consecutiveRed: 2, totalRed: 2, maxAuto: 1, ...Q }), "pause");
+  // a larger budget auto-retries more rounds before pausing
+  assert.equal(planRed({ consecutiveRed: 2, totalRed: 2, maxAuto: 2, ...Q }), "auto");
+  assert.equal(planRed({ consecutiveRed: 3, totalRed: 3, maxAuto: 2, ...Q }), "pause");
+  // legacy (maxAuto = 0): blind retry until the consecutive quota trips at 3
+  assert.equal(planRed({ consecutiveRed: 1, totalRed: 1, maxAuto: 0, ...Q }), "continue");
+  assert.equal(planRed({ consecutiveRed: 2, totalRed: 2, maxAuto: 0, ...Q }), "continue");
+  assert.equal(planRed({ consecutiveRed: 3, totalRed: 3, maxAuto: 0, ...Q }), "pause");
+  // the total-red cap backstops everything, even mid auto budget
+  assert.equal(planRed({ consecutiveRed: 1, totalRed: 10, maxAuto: 1, ...Q }), "pause");
 });

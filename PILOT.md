@@ -110,6 +110,36 @@ node one-n-workflow/bin/onw.mjs audit  <id>     # offline rerun of the 9-gate ba
 - Do not report a passing test without a driver-run `run_id` backing it.
 - Do not re-derive the flow by reading `driver/`.
 
+## 10. End-of-run: harvest new conventions (the iteration ratchet)
+
+`policy.project.conventions.path` points at `one-n-workflow/onw-conventions.md` —
+the stack-specific HOW that the driver injects into every P4 window so the builder
+gets quirks right on the first attempt. It is the human's single maintained source;
+**you never edit it** (it is on the framework surface, `one-n-workflow/**`). Your job
+is to keep it growing by **proposing** additions at the end of every run.
+
+**After you write the run report (§0), whether the run landed or was stopped:**
+
+1. **Look for newly-surfaced quirks.** Sources you already have in hand: the hints
+   you drafted at a checkpoint-quota T1 (§5), the driver's auto-diagnosis windows
+   (`evidence/<id>/windows/p4-diagnose-*`), and the root cause of any checkpoint red
+   you diagnosed. A quirk **qualifies** only if its root cause is a
+   framework / library / test-idiom the spec could not have told the builder **and**
+   a future builder on this stack would hit it again. A one-off logic bug in this
+   change does **not** qualify — keep those out, or the file fills with noise.
+2. **De-dup.** Read the current `onw-conventions.md`; skip anything already covered.
+3. **Ask the user**, per genuinely-new quirk, e.g.:
+   *「本次發現一個新慣例:<一句話描述>。要我幫你記錄進 onw-conventions.md 嗎?」* (是/否).
+4. **On 是, output a ready-to-paste block** — exact `onw-conventions.md` markdown, a
+   bullet placed under the right heading (**Stack-generic** if it is true for any
+   project on this stack; **Project-specific** if only this repo), phrased as a
+   concrete *Do:* rule with the one-line *why*. The user pastes it into their
+   **maintained** `onw-conventions.md` (their single source); the copy in this
+   re-provisioned target is discarded, so never tell them to edit it here.
+
+You propose and format; the human curates and pastes. Same boundary as everywhere
+else: you never touch the framework surface yourself.
+
 ---
 
 ## Appendix: first-time setup (read on demand)

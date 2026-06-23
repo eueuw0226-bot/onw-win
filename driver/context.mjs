@@ -96,6 +96,7 @@ export function newRunState(ctx, storyPath) {
       answers_consumed: 0, // how many state.answers the builder has already seen
       approved_protected_paths: [], // B2: protected-path T2 approvals (decide)
       pending_hints: [], // human hints from a T1 build-quota retry (decide reason) → injected into the builder's next window
+      last_auto_hint: null, // the auto-diagnosis tried THIS red streak (shown on T1 escalation so the human gives a different root-cause); cleared at the start of each streak
     },
     baseline: { run_id: null, head_sha: null },
     p6: { merge_commit: null, final_run_id: null, archived: false, spec_index: null },
