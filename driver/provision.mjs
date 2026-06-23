@@ -1,0 +1,210 @@
+// P5 e2e environment provisioning — kevin `environment-provisioner` parity,
+// adapted to ONW's worktree isolation.
+//
+// Just-in-time and ADVISORY: right before the P5 Playwright suite, bring the
+// full app stack up IN THE WORKTREE (db push + seed + start backend/frontend),
+// poll health, hand off; tear it all down afterwards. A blocked provision
+// (servers never healthy, db/seed failed) is recorded ONLY as advisory evidence
+// in environment-ready.json — never a verdict, never a `run` failure the gate
+// battery can see, so e2e can never bounce P5, burn the red quota, or block P6.
+//
+// Boundary (mirrors PILOT.md preflight): the DB/Redis DAEMON is NOT started
+// here — that is the human's preflight responsibility. This starts the app's
+// OWN backend/frontend servers and runs the project's db push/seed against the
+// already-running database. Defaults in policy.project.e2e.provision are the
+// kevin canonical shape (backend :4000 /api/v1, frontend :5173, prisma seed).
+
+import { spawn } from "node:child_process";
+import { get as httpGet } from "node:http";
+import { get as httpsGet } from "node:https";
+import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { recordRun } from "./recorder.mjs";
+import { win32SpawnArgs, killProcessTree, writeJson, ensureDir } from "./util.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// One HTTP GET. Resolves true on any response with status < 500 (the server is
+// listening and answering — a 401/404 still proves it is up), false on a
+// connection error or timeout. Node built-in: no external curl dependency.
+function probe(url, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (!done) {
+        done = true;
+        resolve(ok);
+      }
+    };
+    const lib = url.startsWith("https:") ? httpsGet : httpGet;
+    let req;
+    try {
+      req = lib(url, (res) => {
+        res.resume(); // drain so the socket can close
+        finish((res.statusCode ?? 500) < 500);
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+    req.on("error", () => finish(false));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      finish(false);
+    });
+  });
+}
+
+// Poll health_url once a second until a healthy response or the deadline.
+async function waitHealthy(url, readyTimeoutMs) {
+  const deadline = Date.now() + readyTimeoutMs;
+  // first probe immediately (reuseExistingServer case), then every 1s
+  for (;;) {
+    if (await probe(url)) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(1000);
+  }
+}
+
+// Spawn a LONG-RUNNING server: do NOT await its exit; keep the child handle so
+// teardown can kill the whole process tree. Output is not captured (the e2e run
+// log + the health poll are the evidence); a server that fails to bind is caught
+// by the health timeout, not by parsing its stdout.
+function spawnServer(server, wtPath) {
+  const cwd = join(wtPath, server.cwd ?? ".");
+  const sp = win32SpawnArgs(server.argv[0], server.argv.slice(1));
+  const child = spawn(sp.command, sp.args, {
+    cwd,
+    shell: sp.shell,
+    windowsHide: true,
+    stdio: "ignore",
+    env: { ...process.env, ...(server.env ?? {}) },
+  });
+  child.unref?.(); // the driver must not be kept alive by a server it will kill
+  return child;
+}
+
+// .env is typically gitignored, so `git worktree add` never checks it out — but
+// the servers read it. Copy the listed files from the main tree into the
+// worktree before boot; teardown removes them (the worktree is disposable, and
+// the main tree is the untouched source of truth).
+function copyEnvFiles(repoRoot, wtPath, envFiles = []) {
+  const copied = [];
+  for (const rel of envFiles) {
+    const src = join(repoRoot, rel);
+    if (!existsSync(src)) continue; // missing .env: servers may boot from process env / .env.example
+    const dst = join(wtPath, rel);
+    ensureDir(dirname(dst));
+    copyFileSync(src, dst);
+    copied.push(rel);
+  }
+  return copied;
+}
+
+function removeEnvFiles(wtPath, envFiles = []) {
+  for (const rel of envFiles) {
+    try {
+      rmSync(join(wtPath, rel), { force: true });
+    } catch {
+      // best effort — the worktree is removed at P6 anyway
+    }
+  }
+}
+
+// provision: bring up DB + servers in the worktree. Returns one of:
+//   { skipped: true,  handles: [] }                        — no provision config (caller runs e2e directly: legacy behaviour)
+//   { ready: true,    handles, reportPath }                — stack up → run e2e
+//   { ready: false,   handles, blocked_reason, reportPath }— blocked (advisory) → do NOT run e2e
+// `handles` is ALWAYS present (even on block / partial bring-up) so the caller's
+// finally can always tear down whatever started.
+export async function provision(ctx, state, wt) {
+  const cfg = ctx.policy?.project?.e2e?.provision;
+  if (!cfg || cfg.enable === false) return { skipped: true, handles: [] };
+
+  const handles = [];
+  const report = {
+    status: "blocked",
+    track: state?.track ?? null,
+    env_files: [],
+    db: { steps: {}, step_run_ids: [] },
+    servers: [],
+    smoke: "skipped",
+    blocked_reason: null,
+  };
+  ensureDir(ctx.paths.artifactsDir);
+  const reportPath = join(ctx.paths.artifactsDir, "environment-ready.json");
+
+  const finishBlocked = (reason) => {
+    report.status = "blocked";
+    report.blocked_reason = reason;
+    writeJson(reportPath, report);
+    return { ready: false, handles, blocked_reason: reason, reportPath };
+  };
+
+  // 1) .env into the worktree (gitignored ⇒ absent from the checkout)
+  report.env_files = copyEnvFiles(ctx.repoRoot, wt.path, cfg.env_files);
+
+  // 2) DB steps — one-shot, via recordRun (pin re-verified, ledgered as `run`)
+  for (const step of cfg.db?.steps ?? []) {
+    const r = recordRun(ctx.ledger, ctx.evidenceDir, {
+      station: "p5",
+      label: `p5-provision-${step.label}`,
+      argv: step.argv,
+      cwd: join(wt.path, step.cwd ?? "."),
+      timeoutMs: step.timeout_ms ?? 120000,
+      env: step.env,
+    });
+    report.db.steps[step.label] = r.ok ? "pass" : "fail";
+    report.db.step_run_ids.push(r.run_id);
+    if (!r.ok) return finishBlocked(`db step '${step.label}' failed (run ${r.run_id}, exit ${r.exit_code})`);
+  }
+
+  // 3) Servers — long-running: spawn, don't await, poll health
+  for (const s of cfg.servers ?? []) {
+    const child = spawnServer(s, wt.path);
+    handles.push({ name: s.name, child });
+    const startedAt = Date.now();
+    const healthy = await waitHealthy(s.health_url, s.ready_timeout_ms ?? 60000);
+    report.servers.push({
+      name: s.name,
+      pid: child.pid ?? null,
+      health_url: s.health_url,
+      health: healthy ? "ok" : "timeout",
+      waited_ms: Date.now() - startedAt,
+    });
+    if (!healthy) return finishBlocked(`server '${s.name}' not healthy at ${s.health_url} within ${s.ready_timeout_ms ?? 60000}ms`);
+  }
+
+  // 4) Optional smoke — one-shot recordRun (login → API → frontend, kevin-style)
+  if (cfg.smoke && Array.isArray(cfg.smoke.argv)) {
+    const r = recordRun(ctx.ledger, ctx.evidenceDir, {
+      station: "p5",
+      label: "p5-provision-smoke",
+      argv: cfg.smoke.argv,
+      cwd: join(wt.path, cfg.smoke.cwd ?? "."),
+      timeoutMs: cfg.smoke.timeout_ms ?? 60000,
+      env: cfg.smoke.env,
+    });
+    report.smoke = r.ok ? "pass" : "fail";
+    if (!r.ok) return finishBlocked(`smoke test failed (run ${r.run_id}, exit ${r.exit_code})`);
+  }
+
+  report.status = "ready";
+  writeJson(reportPath, report);
+  return { ready: true, handles, reportPath };
+}
+
+// teardown: kill every started server's process tree and remove the copied
+// .env. Idempotent and exception-safe — always call it from a finally, before
+// the worktree is removed at P6 (a live server would hold file locks).
+export function teardown(ctx, wt, handles = []) {
+  for (const h of handles) {
+    try {
+      killProcessTree(h.child);
+    } catch {
+      // already exited
+    }
+  }
+  const envFiles = ctx.policy?.project?.e2e?.provision?.env_files ?? [];
+  if (wt?.path) removeEnvFiles(wt.path, envFiles);
+}

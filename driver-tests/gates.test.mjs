@@ -18,6 +18,7 @@ import { loadPack, runBattery, renderBattery, CURRENT_PROTOCOL } from "../driver
 import { canonicalJson, sha256Hex, writeJson, isTestFile, canonicalPath, keyPath } from "../driver/util.mjs";
 import { FRAMEWORK_ROOT, gitq } from "./helpers/scratch.mjs";
 import { recordsImplementedFiles, parseStepResults, classifyCheckpoint, renderHintContent, drainHints, attachFailToPassPairs, loadConventions, runDiagnostician, planRed } from "../driver/stations/p4-build.mjs";
+import { provision, teardown } from "../driver/provision.mjs";
 
 const ID = "demo-change";
 const STORY_QUOTE_1 = "I want a multiply function that returns the product of two numbers";
@@ -698,4 +699,21 @@ test("regression (early auto-diagnose): planRed routes the red streak correctly"
   assert.equal(planRed({ consecutiveRed: 3, totalRed: 3, maxAuto: 0, ...Q }), "pause");
   // the total-red cap backstops everything, even mid auto budget
   assert.equal(planRed({ consecutiveRed: 1, totalRed: 10, maxAuto: 1, ...Q }), "pause");
+});
+
+test("regression (e2e provision): provision no-ops when unconfigured/disabled; teardown is exception-safe", async () => {
+  // no provision config ⇒ skipped: the caller runs e2e directly (legacy behaviour, byte-for-byte)
+  const noCfg = { policy: { project: { e2e: {} } } };
+  assert.equal((await provision(noCfg, {}, { path: "" })).skipped, true);
+  // explicit enable:false ⇒ skipped
+  const off = { policy: { project: { e2e: { provision: { enable: false } } } } };
+  assert.equal((await provision(off, {}, { path: "" })).skipped, true);
+  // e2e absent entirely ⇒ skipped (non-frontend / unconfigured targets unaffected)
+  const bare = { policy: { project: {} } };
+  assert.equal((await provision(bare, {}, { path: "" })).skipped, true);
+  // skipped result still carries handles:[] so the caller's finally can tear down
+  assert.deepEqual((await provision(noCfg, {}, { path: "" })).handles, []);
+  // teardown tolerates empty handles and a missing worktree without throwing
+  assert.doesNotThrow(() => teardown(noCfg, { path: "" }, []));
+  assert.doesNotThrow(() => teardown(noCfg, null, []));
 });

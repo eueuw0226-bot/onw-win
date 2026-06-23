@@ -15,7 +15,23 @@
       "$comment": "MVP e2e tier (ADVISORY). The driver runs this at P5 on M/L tracks only, AFTER the fast suite is green — it records a `run` event as NON-GATING evidence (no verdict appended; never bounces P5, never burns the red quota, never blocks P6). A red / flaky / env-not-up e2e is therefore harmless here: this is the 'learn if e2e runs stably in the worktree' phase before it earns teeth. Browsers resolve from the machine-global Playwright cache (`npx playwright install` once). If the project's playwright.config lives under e2e/, append [\"--config\", \"e2e/playwright.config.ts\"] to argv. Set enable=false (or remove this key) to skip. Promote to gating only after observing flakiness across several real changes.",
       "enable": true,
       "argv": ["npx", "playwright", "test", "--retries=1"],
-      "timeout_ms": 600000
+      "timeout_ms": 600000,
+      "provision": {
+        "$comment": "OPTIONAL just-in-time e2e provisioning (driver/provision.mjs), run at P5 right before the Playwright suite and torn down after. ADVISORY: a blocked provision (db/seed failed, a server never healthy) is recorded as status=blocked in artifacts/environment-ready.json — NOT a test failure, NOT gating; the gate battery never sees it. enable=false / key absent ⇒ no provisioning (P5 runs e2e directly, exactly as before). BOUNDARY: the DB/Redis DAEMON is the human's preflight job (PILOT.md §2) — this starts the app's OWN backend/frontend in the worktree and runs the project's db push/seed against the already-running database. cwd values are worktree-relative; node_modules are junctioned in by P4 and .env is copied in via env_files (it is gitignored ⇒ absent from the worktree checkout, copied from the main tree, removed at teardown). Defaults are the kevin environment-provisioner canonical shape: backend :4000 /api/v1, frontend :5173, prisma generate→db push→ts-node seed. Health is polled with a Node http.get (no curl dependency); a <500 response means up. Override per target if its ports/commands differ; the Pilot preflight check flags a port mismatch vs playwright.config baseURL before the run.",
+        "enable": true,
+        "env_files": ["src/backend/.env"],
+        "db": {
+          "steps": [
+            { "label": "prisma-generate", "cwd": "src/backend", "argv": ["npx", "prisma", "generate"], "timeout_ms": 120000 },
+            { "label": "prisma-db-push", "cwd": "src/backend", "argv": ["npx", "prisma", "db", "push", "--skip-generate"], "timeout_ms": 120000 },
+            { "label": "prisma-seed", "cwd": "src/backend", "argv": ["npx", "ts-node", "prisma/seed.ts"], "timeout_ms": 120000 }
+          ]
+        },
+        "servers": [
+          { "name": "backend", "cwd": "src/backend", "argv": ["npm", "run", "start:dev"], "health_url": "http://localhost:4000/api/v1", "ready_timeout_ms": 60000 },
+          { "name": "frontend", "cwd": "src/frontend", "argv": ["npm", "run", "dev"], "health_url": "http://localhost:5173", "ready_timeout_ms": 60000 }
+        ]
+      }
     },
     "codegraph": {
       "$comment": "P0 code-graph (A+B+C). enable=true builds a deterministic real-graph index of the baseline tree at P0 — advisory: a non-TS/missing-indexer target degrades to no-graph, never pauses. Two recorded steps (recordRun): index = official scip-typescript -> index.scip (official SCIP format); decode = vendored protobufjs decoder -> normalized byte-stable JSON graph with reverse adjacency (def->refs). Placeholders the driver fills: {repo} target root, {ow} one-n-workflow root, {out_scip}/{out_json} under evidence/. The indexer is a swappable seam (any compiler-grade indexer that emits SCIP).",

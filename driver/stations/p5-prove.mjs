@@ -6,6 +6,7 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { recordRun } from "../recorder.mjs";
+import { provision, teardown } from "../provision.mjs";
 import { readJson, writeJson, isTestFile } from "../util.mjs";
 import { diffVsBase, diffShaVsBase, diffTextVsBase, cleanAdvisoryOutputs } from "../worktree.mjs";
 import { verifyChain } from "../ledger.mjs";
@@ -61,28 +62,46 @@ export async function run(ctx, state) {
   });
 
   // --- e2e advisory tier (MVP) -------------------------------------------
-  // Non-gating evidence: run the project's Playwright suite AFTER the fast
-  // suite is green, on M/L tracks only. We record a `run` event but append NO
-  // verdict — the gate battery (run-citations / report-coherence) never sees
-  // it, so a red / flaky / env-not-up e2e can never bounce P5, burn the red
-  // quota, or block P6. This is the "learn if e2e runs stably in the worktree"
-  // phase before it is promoted to a gating tier.
+  // Non-gating evidence: provision the full stack in the worktree just-in-time,
+  // run the project's Playwright suite, then tear the stack down. On M/L only.
+  // We record a `run` event but append NO verdict — the gate battery
+  // (run-citations / report-coherence) never sees it, so a red / flaky e2e can
+  // never bounce P5, burn the red quota, or block P6.
+  // A blocked provision (db/seed failed, servers never healthy) is recorded
+  // ONLY as advisory evidence in artifacts/environment-ready.json — it is NOT a
+  // test failure: no run event, no verdict, no confidence ding. That keeps
+  // "the environment never came up" honestly distinct from "e2e ran and failed".
+  // The DB/Redis daemon stays the human's preflight job (PILOT.md §2); this
+  // brings up the app's own backend/frontend + db push/seed (see provision.mjs).
   const e2e = ctx.policy.project.e2e;
   if (e2e && e2e.enable !== false && (state.track === "M" || state.track === "L")) {
-    const er = recordRun(ctx.ledger, ctx.evidenceDir, {
-      station: "p5",
-      label: "p5-e2e-advisory",
-      argv: e2e.argv,
-      cwd: wt.path,
-      timeoutMs: e2e.timeout_ms,
-      env: e2e.env,
-    });
-    console.log(`[onw]   p5 e2e (advisory): ${er.ok ? "green" : "RED (non-gating)"} (run ${er.run_id}, ${Math.round(er.duration_ms / 1000)}s)`);
-    // Fix F: clean the advisory e2e's disposable output so it can't trip the P6
-    // clean-tree check as a phantom untracked change. The run_id + log are
-    // already recorded as evidence; the HTML report is not ledger data.
-    const cleaned = cleanAdvisoryOutputs(wt.path, e2e.cleanup_dirs);
-    if (cleaned.length) console.log(`[onw]   p5 e2e: removed disposable output (${cleaned.join(", ")})`);
+    let handles = [];
+    try {
+      const prov = await provision(ctx, state, wt);
+      handles = prov.handles ?? [];
+      if (prov.skipped || prov.ready) {
+        const er = recordRun(ctx.ledger, ctx.evidenceDir, {
+          station: "p5",
+          label: "p5-e2e-advisory",
+          argv: e2e.argv,
+          cwd: wt.path,
+          timeoutMs: e2e.timeout_ms,
+          env: e2e.env,
+        });
+        console.log(`[onw]   p5 e2e (advisory): ${er.ok ? "green" : "RED (non-gating)"} (run ${er.run_id}, ${Math.round(er.duration_ms / 1000)}s)`);
+      } else {
+        console.log(`[onw]   p5 e2e (advisory): BLOCKED — ${prov.blocked_reason} (non-gating; see artifacts/environment-ready.json)`);
+      }
+    } finally {
+      // Always tear down: kill the servers + remove the copied .env BEFORE P6
+      // removes the worktree (a live server would hold file locks).
+      teardown(ctx, wt, handles);
+      // Fix F: clean the advisory e2e's disposable output so it can't trip the
+      // P6 clean-tree check as a phantom untracked change. The run_id + log are
+      // already recorded as evidence; the HTML report is not ledger data.
+      const cleaned = cleanAdvisoryOutputs(wt.path, e2e.cleanup_dirs);
+      if (cleaned.length) console.log(`[onw]   p5 e2e: removed disposable output (${cleaned.join(", ")})`);
+    }
   }
 
   const osValidate = recordRun(ctx.ledger, ctx.evidenceDir, {

@@ -25,7 +25,15 @@
 2. **Clean git tree** — `git status` must be clean. If the freshly copied `one-n-workflow/` and the change-request file are untracked, ask the user to commit them first (the framework's bundled `.gitignore` keeps `evidence/` and `.onw/` out, so later runs stay clean). Do not start on a dirty tree.
 3. **Dependencies** — if `node_modules` is missing in the main tree (root / `src/backend` / `src/frontend`), run `npm install` there (P4 junctions these into the worktree).
 4. **Baseline is green** — run `node one-n-workflow/tools/fast-test/run.mjs`; the last line must read `overall: PASS`. If it is red, the failing tests are baseline maintenance: fix them (or hand the list to the user) and get to green before starting. Do not start on a red baseline.
-5. **Machine prereqs** — check `openspec --version` (≥ 1.4) and that `codex` (or `claude`) is logged in; for e2e also `npx playwright install` and a running, seeded database. Report anything missing to the user — you cannot log in or start services for them.
+5. **Machine prereqs** — check `openspec --version` (≥ 1.4) and that `codex` (or `claude`) is logged in. Report anything missing to the user — you cannot log in for them.
+6. **e2e environment readiness (only when e2e is in scope).** The risk track — hence whether e2e runs at P5 — is only known at P2, so **ask the user up front** whether this change should run e2e. If yes, walk the checklist and **remediate what you safely can; escalate only the rest — do not just refuse the run**:
+   - **Playwright browsers** — `npx playwright install --dry-run`; if missing, run `npx playwright install` yourself.
+   - **Backend/frontend deps** — if `node_modules` is missing under `src/backend` / `src/frontend`, run `npm install` there.
+   - **`.env`** — confirm `src/backend/.env` exists with the required keys (DATABASE_URL, JWT_SECRET, ENCRYPTION_KEY). If the file is missing, copy it from `.env.example`; if specific secrets are missing, list exactly which keys and ask the user to fill them.
+   - **Database daemon** — confirm PostgreSQL (and Redis, if the project uses it) is running and reachable. If not, give the exact start command and help the user bring it up. This is the one prerequisite you cannot create — guide them to green rather than aborting.
+   - **Port consistency** — confirm the provision ports (`policy.project.e2e.provision`: frontend 5173, backend 4000) match the project's `playwright.config` `baseURL` and real backend port; flag any mismatch (e.g. a `webServer` echo placeholder citing 3000 while `baseURL` is 5173) and recommend the fix.
+
+   You do **not** start the app's backend/frontend servers — **the driver provisions the stack just-in-time at P5** (brings it up in the worktree, runs Playwright, tears it down). Your job is to install the static prerequisites and confirm the database daemon is alive so P5 provisioning has what it needs. Only the user decides to proceed without e2e.
 
 ## 3. Start
 
@@ -94,13 +102,13 @@ node one-n-workflow/bin/onw.mjs audit  <id>     # offline rerun of the 9-gate ba
 ## 7. Test tiers (what a checkpoint runs)
 
 - **Fast behavioral suite** (`policy.project.test` = `tools/fast-test/run.mjs`): at the P0 baseline, every P4 checkpoint, P5, and P6. Runs, in order: backend prisma generate → both tsc → jest → vitest, and is green only when all pass. Green means compiles and assertions pass.
-- **e2e** (`policy.project.e2e` = Playwright): at P5, on the M/L track, after the fast suite is green — advisory (records evidence; does not block; does not consume the red quota).
+- **e2e** (`policy.project.e2e` = Playwright): at P5, on the M/L track, after the fast suite is green — advisory (records evidence; does not block; does not consume the red quota). When `e2e.provision` is set the driver **provisions the stack just-in-time**: copies `.env` into the worktree, runs `prisma generate → db push → seed`, starts backend/frontend, polls health, runs Playwright, then tears it all down. If provisioning is blocked (DB daemon down, a server never healthy), e2e is recorded as advisory `blocked` in `artifacts/environment-ready.json` — **not** a failure, never gating.
 
 ## 8. Behavior to expect
 
 - doc/spec-only RQs (planned tasks are all `[spec]`/`[chore]`) are automatically exempt from the FAIL→PASS requirement.
 - Changes touching `dto` / `auth` / `migration` and similar protected paths run on the L track and pause once for human approval.
-- e2e needs its environment (browser binaries + a running DB + servers); without it, e2e records as advisory and does not block the run.
+- e2e: the driver auto-provisions the app servers + db push/seed at P5 (`e2e.provision`), but the **DB/Redis daemon must already be running** (preflight §2.6). If the daemon is down or the stack will not come up, e2e records as advisory `blocked` and does not block the run.
 
 ## 9. Do-not list
 
