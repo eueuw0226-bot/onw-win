@@ -7,7 +7,10 @@ anything written outside `openspec/**` is reverted and fails the station.
 
 ## Job
 
-1. Read `openspec/AGENTS.md` (workspace conventions) first.
+1. The OpenSpec workspace is already initialized. Align with the project's
+   existing baseline specs in `openspec/specs/` (read them to match what is
+   already specified; never edit them here), then create this change's package
+   under `openspec/changes/<change-id>/` (step 2).
 2. Create `openspec/changes/<change-id>/`:
    - `proposal.md` — problem, proposed change, affected capabilities, scope /
      non-goals (carry the system-spec non_goals verbatim), user-visible

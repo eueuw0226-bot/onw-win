@@ -65,7 +65,7 @@ export async function run(ctx, state) {
       `change_id: ${ctx.changeId}`,
       `track: ${state.track}`,
       `Create the OpenSpec change package at ${changeDir}/ (${packageFiles}).`,
-      "Use the openspec CLI directly; read openspec/AGENTS.md for conventions. Validate with: openspec validate " + ctx.changeId + " --strict --no-interactive",
+      "Use the openspec CLI directly; the OpenSpec conventions (workspace layout, delta format, task grammar) are in your brief. Validate with: openspec validate " + ctx.changeId + " --strict --no-interactive",
       "tasks.md MUST use the task grammar from your brief, ordered test-first.",
       "The spec-impact-digest above is your plan basis; the full system-spec.json and impact-map.json are on disk under one-n-workflow/evidence/" + ctx.changeId + "/artifacts/ if you need a field it omits.",
       "Write ONLY under openspec/ — the driver diffs the tree afterwards.",
