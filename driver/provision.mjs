@@ -21,6 +21,7 @@ import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { recordRun } from "./recorder.mjs";
 import { win32SpawnArgs, killProcessTree, writeJson, ensureDir } from "./util.mjs";
+import { git } from "./worktree.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -86,8 +87,8 @@ function spawnServer(server, wtPath) {
 
 // .env is typically gitignored, so `git worktree add` never checks it out — but
 // the servers read it. Copy the listed files from the main tree into the
-// worktree before boot; teardown removes them (the worktree is disposable, and
-// the main tree is the untouched source of truth).
+// worktree before boot; teardown removes the copies (or restores them if the repo
+// tracks .env — see removeEnvFiles). The main tree is the untouched source.
 function copyEnvFiles(repoRoot, wtPath, envFiles = []) {
   const copied = [];
   for (const rel of envFiles) {
@@ -101,10 +102,21 @@ function copyEnvFiles(repoRoot, wtPath, envFiles = []) {
   return copied;
 }
 
+// Teardown counterpart of copyEnvFiles. The common case is a gitignored .env that
+// copyEnvFiles created fresh in the worktree → delete it. BUT some repos TRACK
+// .env (force-added / committed "for shared dev setup"); then `git worktree add`
+// already checked it out, so a plain rmSync leaves an uncommitted DELETION that
+// P6's clean-worktree audit reads as tamper (false T4 — the run cannot land even
+// though nothing was tampered). For a tracked file, restore the committed version
+// with `git checkout` instead — this also undoes any copyEnvFiles overwrite, so
+// the worktree ends byte-identical to its HEAD and P6 stays clean either way.
 function removeEnvFiles(wtPath, envFiles = []) {
   for (const rel of envFiles) {
     try {
-      rmSync(join(wtPath, rel), { force: true });
+      // `git ls-files` lists the path iff it is tracked (exit 0, empty if not).
+      const tracked = git(wtPath, "ls-files", "--", rel).trim() !== "";
+      if (tracked) git(wtPath, "checkout", "--", rel);
+      else rmSync(join(wtPath, rel), { force: true });
     } catch {
       // best effort — the worktree is removed at P6 anyway
     }
