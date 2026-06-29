@@ -95,3 +95,28 @@ esbuild-wasm 是 in-process WASM、**不 spawn 子程序**，所以在受限權�
 - `core.test.mjs`：帶/不帶改動皆 9/1（那 1 是既有 Windows baseline）。
 - 修補 1 整合測試：本機被既有的 P1 dry-run baseline 擋住（同一點也讓既有 `b2-lgate.test.mjs` 失敗），
   非本次改動造成；待 dry 套件正常綠的環境（CI）驗證。
+
+## 7. 修補 4 的框架層根因解法（取代 §5「esbuild-wasm 是唯一」的暫時結論）
+
+§5 把 esbuild-wasm 當唯一可行解，是因為當時把 codex 的 OS 沙箱當成承重的信任邊界。翻框架自己的設計文件後，這個前提是錯的：
+
+- `driver/adapters/claude.mjs:21-23` 明寫：claude 無 OS 沙箱，「**the driver's diff guard stays the actual trust boundary（it already is for codex workspace-write）**」。
+- `driver/recorder.mjs:14-25` 的 per-spawn pin 重驗，註解直指「Under adapters without an OS sandbox (claude -p) a mid-station main-tree edit must die at the very next piece of evidence」。
+
+**真正的信任邊界**是四層、**與 OS 沙箱無關**：git worktree 隔離 ／ 每窗 diff-guard（`protected_globs`→T4）／ 每次 spawn 前重驗框架 pin（主樹/框架竄改→T4）／ ledger HMAC 鏈。框架**早已**用 claude adapter 無 OS 沙箱跑 P4，視為「same trust posture」。
+
+### 解法
+
+新增 `policy.windows.builder_sandbox`（預設 `"workspace-write"` = 維持現狀/Unix；設 `"bypass"` 時 codex builder 窗改用 `--dangerously-bypass-approvals-and-sandbox`，這是 codex 唯一允許沙箱內 spawn 子程序的模式）。只動 P4 builder 窗（`p4-build.mjs:418/953`），其餘窗（P1/P2/P5 read-only、P3 openspec-only）不變；resume 視窗由 session 繼承。
+
+- 比 esbuild-wasm 根治：解的是「受限權杖擋**任何** spawn」，不只 esbuild；且 codex 與 claude 兩 adapter 信任姿態統一。
+- **唯一失去**：OS 層 network isolation —— 不在威脅模型（tamper-evident、單機、可信 agent；claude adapter 也沒有）。寫入關押由 diff-guard + per-spawn pin 接手（框架本來就倚賴）。
+
+### 測試背書（`driver-tests/builder-sandbox.test.mjs`，4/4 綠）
+
+證明卸下 OS 沙箱後信任邊界仍成立：(1) diff-guard 攔截框架竄改 + 越界寫入；(2) frameworkDrift 偵測主樹框架被改；
+(3) **recordRun 在框架漂移時拒跑 checkpoint（丟 `ONW_PIN_DRIFT`→T4）**；(4) codex buildArgv 接線（bypass/workspace-write/resume）。`adapter.test.mjs` 在有無此改動下皆 1/3（既有 baseline），零新增失敗。
+
+### 怎麼啟用
+
+框架預設不變（`workspace-write`）。要解 Windows EPERM：在目標的 `policy.json` 設 `windows.builder_sandbox: "bypass"`（重跑 D:\SDD-clean 時設它即可）。Unix 維持 `workspace-write`（spawn 本就放行，留著 OS 沙箱當免費防禦）。

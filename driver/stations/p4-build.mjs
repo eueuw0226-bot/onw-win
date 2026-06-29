@@ -415,7 +415,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
   let res = await spawnWindow({
     prompt,
     cwd: wt.path,
-    sandbox: "workspace-write",
+    sandbox: ctx.policy.windows?.builder_sandbox ?? "workspace-write",
     outputSchemaPath: null,
     resumeSessionId: resumeId,
     model: ctx.policy.windows?.model ?? null,
@@ -950,7 +950,7 @@ async function fixLoop(ctx, state, wt) {
     const res = await spawnWindow({
       prompt,
       cwd: wt.path,
-      sandbox: "workspace-write",
+      sandbox: ctx.policy.windows?.builder_sandbox ?? "workspace-write",
       outputSchemaPath: null, // same rationale as buildWindow: in-code validation only
       resumeSessionId: state.build.session_id,
       model: ctx.policy.windows?.model ?? null,

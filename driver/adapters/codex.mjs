@@ -34,7 +34,18 @@ export function buildArgv({ resumeSessionId, cwd, sandbox, lastMsgPath, outputSc
   if (resumeSessionId) {
     argv.push("resume", resumeSessionId, "--json", "--skip-git-repo-check", "-o", lastMsgPath);
   } else {
-    argv.push("--json", "--color", "never", "-C", cwd, "-s", sandbox, "--skip-git-repo-check", "-o", lastMsgPath);
+    argv.push("--json", "--color", "never", "-C", cwd);
+    // sandbox "bypass": drop the OS sandbox entirely. This is the ONLY codex mode
+    // that lets the sandboxed builder spawn child processes — on Windows the
+    // `workspace-write` restricted token blocks the spawn vitest needs for esbuild
+    // (EPERM -4048). The trust boundary is NOT the OS sandbox but the worktree +
+    // diff guard + per-spawn framework-pin re-verify (recorder.mjs) — the same
+    // posture the claude adapter already runs P4 under. Only the builder window
+    // ever passes "bypass" (policy.windows.builder_sandbox); read-only/
+    // workspace-write windows are unaffected. Resume inherits the session sandbox.
+    if (sandbox === "bypass") argv.push("--dangerously-bypass-approvals-and-sandbox");
+    else argv.push("-s", sandbox);
+    argv.push("--skip-git-repo-check", "-o", lastMsgPath);
   }
   if (outputSchemaPath) argv.push("--output-schema", outputSchemaPath);
   if (model) argv.push("-m", model);
