@@ -33,6 +33,19 @@ testable rule — what to do and why — not general style advice.
   `within(container)` or query by `role` + exact `name`. Never assert on a broad
   `getByText` regex that can hit more than one element.
 
+- **Visual / responsive / viewport requirements need a vitest leg, not e2e-only.**
+  In ONW2 Playwright e2e is advisory — it never gates and never counts as the
+  L-track FAIL→PASS pair, and the fast-suite checkpoint does not run e2e at all. So
+  a `[test]` task that covers a mobile-readability / responsive-layout / viewport
+  requirement with a Playwright test only produces a green checkpoint with no red
+  leg, and P5 fails with "FAIL→PASS evidence missing". **Do:** when a `[test]` task
+  covers a visual / responsive / mobile requirement, write a **vitest component
+  test** that asserts the responsive markup (Antd `Row`/`Col` responsive
+  `xs`/`sm`/`md` props, a responsive `className`, or media-query-driven structure)
+  and fails before the layout impl, then passes after — even if the task text says
+  "E2E coverage". Keep the Playwright test too if useful, but the vitest test is
+  what gates.
+
 ---
 
 ## Project-specific (this repo)

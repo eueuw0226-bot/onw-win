@@ -24,7 +24,7 @@ import { acceptArtifact, appendVerdict, pauseRun, runWindow, tamperPause, writeD
 // Task grammar lives in driver/tasks.mjs (B1: gates parse tasks too, without
 // the station dependency chain). Imported for local use AND re-exported for
 // existing importers — a bare `export ... from` would not bind locally.
-import { TASK_RX, parseTasks } from "../tasks.mjs";
+import { TASK_RX, parseTasks, e2eOnlyTestTasks } from "../tasks.mjs";
 export { TASK_RX, parseTasks };
 
 export async function run(ctx, state) {
@@ -254,6 +254,15 @@ export async function run(ctx, state) {
     saveState(ctx, state);
   }
 
+  // A [test] task that covers its requirement with e2e ONLY (no unit/vitest leg)
+  // cannot supply an L-track FAIL→PASS red leg (see e2eOnlyTestTasks). Surface it
+  // here — digest risk_flags render into the L-track approval brief — so the gap is
+  // visible at the plan gate, BEFORE the build is spent, instead of only failing P5
+  // after the fact.
+  const weakLegFlags = e2eOnlyTestTasks(tasks).map(
+    (t) => `${t.id} is e2e-only — e2e never gates and never runs in the fast-suite, so this requirement will lack an L-track FAIL→PASS leg; plan a vitest test for it`,
+  );
+
   writeDigest(ctx, "p3", {
     station: "p3",
     change_id: ctx.changeId,
@@ -264,7 +273,10 @@ export async function run(ctx, state) {
       `track after package re-judge: ${state.track} (score ${risk.score})`,
     ],
     open_items: [],
-    risk_flags: testFirst ? [] : ["tasks are not test-first — FAIL→PASS evidence will be weak"],
+    risk_flags: [
+      ...(testFirst ? [] : ["tasks are not test-first — FAIL→PASS evidence will be weak"]),
+      ...weakLegFlags,
+    ],
     metrics: { tasks: tasks.length, deltas: json.rq_rows.flatMap((r) => r.delta_files).length },
   });
 

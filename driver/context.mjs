@@ -91,6 +91,7 @@ export function newRunState(ctx, storyPath) {
       fix_round: 0,
       pending_reds: [],
       risk_flags: [],
+      weak_test_bounced: [], // P4 (L track): [test] ids already bounced once for a green-on-arrival weak leg
       last_feedback: null,
       blocked_count: 0, // consecutive "blocked" reports (B1: distinct from reds; quota ⇒ T3)
       answers_consumed: 0, // how many state.answers the builder has already seen

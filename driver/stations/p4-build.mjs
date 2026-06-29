@@ -150,6 +150,50 @@ export async function run(ctx, state) {
     }
 
     // green checkpoint
+
+    // L-track fail-fast for weak test legs (self-heal). A [test] task whose
+    // checkpoint is GREEN on arrival added no failing fast-suite assertion, so it
+    // can never form the L-track FAIL→PASS red leg — the classic cause is a test
+    // written e2e-only (Playwright never runs in the fast-suite, so it leaves the
+    // fast-suite green). Letting this ride surfaces as a station failure only at
+    // P5, after the WHOLE build is already spent (~40 min / tens of M tokens in the
+    // pilot run). Instead, bounce the task ONCE with an authoritative hint to
+    // rewrite it as a failing vitest test. If it is STILL green on arrival after
+    // the bounce, the red leg is genuinely unobtainable from this plan → T1 replan.
+    if (state.track === "L" && next.tag === "test") {
+      const bounced = state.build.weak_test_bounced ?? [];
+      if (!bounced.includes(next.id)) {
+        state.build.weak_test_bounced = [...bounced, next.id];
+        state.build.pending_hints = [...(state.build.pending_hints ?? []), weakTestLegHint(next.id)];
+        appendVerdict(ctx.ledger, {
+          station: "p4",
+          subject_kind: "task",
+          subject_id: next.id,
+          verdict: "bounce",
+          run_ids: [cp.run_id],
+          note: "L-track weak-test leg: [test] green on arrival → bounce once to add a failing fast-suite (vitest) leg",
+        });
+        state.build.consecutive_red = 0;
+        if (steps) state.build.last_steps = steps;
+        saveState(ctx, state);
+        continue; // re-run the SAME (still-unfinished) task with the hint injected
+      }
+      return pauseRun(ctx, state, {
+        trigger: "T1",
+        kind: "weak-test-leg",
+        reason: `L-track FAIL→PASS leg missing: ${next.id} is still green on arrival after a rewrite bounce`,
+        details: [
+          `${next.id} is a [test] task but its fast-suite checkpoint is GREEN on arrival, so it adds no failing assertion.`,
+          "On the L track every behavioral requirement needs a FAIL→PASS pair; Playwright e2e never runs in the fast-suite, so it cannot supply the red leg.",
+          "Replan this task with a vitest component test that fails before the implementation task and passes after it (see the project-conventions rule on visual/responsive/viewport requirements).",
+        ],
+        options: [
+          { id: "retry", label: "retry — grant one more build attempt; type a root-cause hint as the reason" },
+          { id: "abort", label: "abort; drop the worktree (main tree untouched)" },
+        ],
+      });
+    }
+
     appendVerdict(ctx.ledger, {
       station: "p4",
       subject_kind: "task",
@@ -724,6 +768,20 @@ export function attachFailToPassPairs(rqLedger, pendingReds, greenRunId) {
 // the checkpoint to verify (a wrong hint just goes red again).
 export const HINT_PREAMBLE =
   "A human reviewer diagnosed the repeated checkpoint failure. Treat this as authoritative guidance for your next attempt (the driver still re-runs the checkpoint as evidence):";
+
+// 1A weak-test self-heal (L track). Queued into the builder's next window when a
+// [test] task's checkpoint was green on arrival — it produced no failing
+// fast-suite assertion, so it cannot form the L-track FAIL→PASS red leg. Generic
+// across projects; it points the builder at the <project-conventions> rule rather
+// than hard-coding a stack.
+export function weakTestLegHint(taskId) {
+  return [
+    `${taskId} is a [test] task but its fast-suite checkpoint was GREEN on arrival — it added no failing assertion, so it cannot form the L-track FAIL→PASS red leg.`,
+    "The usual cause is an e2e-only test: Playwright never runs in the fast-suite, so an e2e test leaves the fast-suite green.",
+    "Rewrite this task's test as a vitest component/unit test that asserts the concrete behavior or markup the requirement needs (see the <project-conventions> rule on visual/responsive/viewport requirements for the responsive case).",
+    "The test MUST fail now (the matching implementation task has not run yet) and pass after it. Keep the Playwright test too if useful, but the vitest test is what gates.",
+  ].join(" ");
+}
 
 export function renderHintContent(hints) {
   return (hints ?? []).map((h, i) => `${i + 1}. ${h}`).join("\n");

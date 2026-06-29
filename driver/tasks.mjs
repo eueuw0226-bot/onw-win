@@ -16,3 +16,15 @@ export function parseTasks(tasksMd) {
   }
   return tasks;
 }
+
+// A [test] task that covers its requirement with e2e ONLY (Playwright, no
+// unit/vitest leg) cannot supply an L-track FAIL→PASS red leg: e2e is advisory,
+// never gates, and never runs in the fast-suite — so its checkpoint is green on
+// arrival. P3 flags these into the approval brief (visible BEFORE the build is
+// spent); P4 bounces them on the L track. Heuristic on the task text: names
+// e2e/Playwright but no unit/vitest/component test ("Add E2E coverage for …").
+export function e2eOnlyTestTasks(tasks) {
+  return (tasks ?? []).filter(
+    (t) => t.tag === "test" && /\be2e\b|playwright/i.test(t.text) && !/\bunit\b|vitest|component test/i.test(t.text),
+  );
+}
