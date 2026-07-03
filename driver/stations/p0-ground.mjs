@@ -9,7 +9,7 @@ import { treeHash, writeJson, isDir, readTextOr, FRAMEWORK_PIN_EXCLUDE } from ".
 import { git } from "../worktree.mjs";
 import { saveState } from "../context.mjs";
 import { CURRENT_PROTOCOL } from "../gates/pack.mjs";
-import { buildCodeGraph, codegraphEnabled } from "../codegraph.mjs";
+import { buildCodeGraph, codegraphEnabled, codegraphMode, prepareCodeGraphMcp } from "../codegraph.mjs";
 import { acceptArtifact, appendVerdict, pauseRun, writeDigest } from "./common.mjs";
 
 export async function run(ctx, state) {
@@ -130,27 +130,48 @@ export async function run(ctx, state) {
     head_sha: git(ctx.repoRoot, "rev-parse", "HEAD").trim(),
   };
 
-  // Code graph (A+B+C): deterministic real-graph index of the baseline tree.
-  // Advisory — a non-TS / missing-indexer target degrades to no-graph and
-  // NEVER pauses (P0 stays hands-off). Idempotent across resume: the baseline
-  // HEAD is frozen, so build once per run (skip if already accepted).
+  // Code graph is advisory. decoded_json builds ONW's compact graph artifact;
+  // mcp_native prepares CodeGraph's local DB and later exposes its MCP tools to
+  // impact-discovery windows without injecting graph content into prompts.
   let codeGraph = null;
   if (codegraphEnabled(ctx)) {
-    const built = ctx.ledger.byType("artifact_accept").some((e) => e.payload.artifact === "code-graph");
-    if (built) {
-      codeGraph = { status: "already-built" };
-    } else {
-      const outScip = join(ctx.paths.artifactsDir, "index.scip");
-      const r = buildCodeGraph(ctx, { station: "p0", repoRoot: ctx.repoRoot, outScip, outJson: ctx.paths.codeGraph });
-      if (r.ok) {
-        acceptArtifact(ctx, { station: "p0", artifact: "code-graph", path: ctx.paths.codeGraph, value: r.graph });
-        codeGraph = { status: "ok", stats: r.graph.stats, index_run: r.indexRun.run_id, decode_run: r.decodeRun.run_id };
+    const mode = codegraphMode(ctx);
+    if (mode === "mcp_native") {
+      const ready = ctx.ledger.byType("claim").some((e) => e.payload.kind === "codegraph_mcp_ready");
+      if (ready) {
+        codeGraph = { status: "already-prepared", mode };
       } else {
-        codeGraph = { status: "degraded", stage: r.stage, run: (r.decodeRun ?? r.indexRun)?.run_id ?? null };
+        const r = prepareCodeGraphMcp(ctx, { station: "p0", repoRoot: ctx.repoRoot });
+        if (r.ok) {
+          ctx.ledger.append("claim", {
+            station: "p0",
+            kind: "codegraph_mcp_ready",
+            mode,
+            action: r.action,
+            cache_dir: r.cacheDir,
+            run_ids: [r.statusRun?.run_id, r.initRun?.run_id, r.syncRun?.run_id].filter(Boolean),
+          });
+          codeGraph = { status: "ok", mode, action: r.action, cache_dir: r.cacheDir, status_run: r.statusRun?.run_id ?? null, init_run: r.initRun?.run_id ?? null, sync_run: r.syncRun?.run_id ?? null };
+        } else {
+          codeGraph = { status: "degraded", mode, stage: r.stage, cache_dir: r.cacheDir, run: (r.syncRun ?? r.initRun ?? r.statusRun)?.run_id ?? null };
+        }
+      }
+    } else {
+      const built = ctx.ledger.byType("artifact_accept").some((e) => e.payload.artifact === "code-graph");
+      if (built) {
+        codeGraph = { status: "already-built", mode };
+      } else {
+        const outScip = join(ctx.paths.artifactsDir, "index.scip");
+        const r = buildCodeGraph(ctx, { station: "p0", repoRoot: ctx.repoRoot, outScip, outJson: ctx.paths.codeGraph });
+        if (r.ok) {
+          acceptArtifact(ctx, { station: "p0", artifact: "code-graph", path: ctx.paths.codeGraph, value: r.graph });
+          codeGraph = { status: "ok", mode, stats: r.graph.stats, index_run: r.indexRun.run_id, decode_run: r.decodeRun.run_id };
+        } else {
+          codeGraph = { status: "degraded", mode, stage: r.stage, run: (r.decodeRun ?? r.indexRun)?.run_id ?? null };
+        }
       }
     }
   }
-
   writeJson(ctx.paths.preflight, {
     change_id: ctx.changeId,
     probes,
@@ -168,7 +189,11 @@ export async function run(ctx, state) {
       probes.openspec_workspace ? "openspec workspace ready" : "openspec workspace MISSING",
       `baseline frozen green (run ${baseline.run_id})`,
       ...(codeGraph?.status === "ok"
-        ? [`code-graph: ${codeGraph.stats.symbols} symbols, ${codeGraph.stats.references} refs (index run ${codeGraph.index_run})`]
+        ? [
+            codeGraph.mode === "mcp_native"
+              ? `code-graph: CodeGraph MCP ready (${codeGraph.action}; cache ${codeGraph.cache_dir})`
+              : `code-graph: ${codeGraph.stats.symbols} symbols, ${codeGraph.stats.references} refs (index run ${codeGraph.index_run})`,
+          ]
         : []),
     ],
     open_items: [],
@@ -178,7 +203,8 @@ export async function run(ctx, state) {
     ],
     metrics: {
       baseline_duration_ms: baseline.duration_ms,
-      ...(codeGraph?.status === "ok" ? { code_graph_symbols: codeGraph.stats.symbols, code_graph_refs: codeGraph.stats.references } : {}),
+      ...(codeGraph?.status === "ok" && codeGraph.mode === "mcp_native" ? { code_graph_mode: "mcp_native" } : {}),
+      ...(codeGraph?.status === "ok" && codeGraph.mode !== "mcp_native" ? { code_graph_symbols: codeGraph.stats.symbols, code_graph_refs: codeGraph.stats.references } : {}),
     },
   });
 

@@ -154,6 +154,7 @@ export async function runWindow(ctx, state, {
   cwd,
   resumeSessionId = null,
   expectJson = true,
+  mcpServers = [],
 }) {
   assertPinFresh(ctx);
   // briefName may be an array (B2 merged P1+P2 window: both briefs, one spawn
@@ -178,6 +179,7 @@ export async function runWindow(ctx, state, {
     model: ctx.policy.windows?.model ?? null,
     timeoutMs: ctx.policy.windows?.timeout_ms ?? 1_800_000,
     logPath,
+    mcpServers: resumeSessionId ? [] : mcpServers,
   });
   saveState(ctx, state);
 

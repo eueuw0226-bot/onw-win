@@ -142,7 +142,7 @@ export function readTextOr(path, fallback = "") {
 // mid-run — measured live: it T4'd an E2E run); legacy/ is retired pre-ONW2
 // templates kept only for reference (§8 雙生子歸零 / §13 退役 — B3 D6), never
 // loaded by driver/gates. None are trust surface.
-export const FRAMEWORK_PIN_EXCLUDE = Object.freeze(["evidence", ".claude", "legacy"]);
+export const FRAMEWORK_PIN_EXCLUDE = Object.freeze(["evidence", ".claude", "legacy", ".codegraph-onw"]);
 
 export function treeHash(root, { exclude = [] } = {}) {
   const files = [];

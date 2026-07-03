@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { readJson, writeJson, readTextOr } from "../util.mjs";
 import { lsFilesCapped, matchGlob } from "../worktree.mjs";
 import { decideTrack, impactSurface } from "../risk.mjs";
-import { codeMapSection } from "../codegraph.mjs";
+import { codeMapSection, codegraphMcpDirective, codegraphMcpServers } from "../codegraph.mjs";
 import { acceptArtifact, fileExistsInRepo, pauseRun, runWindow, writeDigest, writeTrustArtifact } from "./common.mjs";
 
 export async function run(ctx, state) {
@@ -37,6 +37,8 @@ export async function run(ctx, state) {
   // against instead of opening files (advisory: null when no graph ⇒ today's
   // behavior). The A/B consumption lever — policy.codegraph.map_inject.enable.
   const codeMap = codeMapSection(ctx);
+  const codegraphMcp = codegraphMcpDirective(ctx);
+  const mcpServers = codegraphMcpServers(ctx, "p2");
   const sections = [{ name: "tracked-files", content: lsFilesCapped(ctx.repoRoot) }];
   if (codeMap) sections.push(codeMap);
 
@@ -49,8 +51,9 @@ export async function run(ctx, state) {
     directive: [
       `change_id: ${ctx.changeId}`,
       "Trace every RQ onto this codebase: files to modify/create/read, features, contract surfaces, tests.",
+      ...(codegraphMcp ? [codegraphMcp] : []),
       ...(codeMap
-        ? ["A compiler-derived code-map section is provided — use it to trace RQs to code (definitions + who references them) before opening files; fall back to reading files only where it is silent (e.g. non-TypeScript code)."]
+        ? ["A compiler-derived code-map section is provided -- use it to trace RQs to code (definitions + who references them) before opening files; fall back to reading files only where it is silent (e.g. non-TypeScript code)."]
         : []),
       "Assess baseline trust ONLY for the regions this change touches.",
       "Estimate risk inputs honestly; they feed a deterministic risk score.",
@@ -58,6 +61,7 @@ export async function run(ctx, state) {
     schemaFile: "impact-map.schema.json",
     sandbox: "read-only",
     cwd: ctx.repoRoot,
+    mcpServers,
   });
 
   if (!json) {

@@ -17,7 +17,7 @@ import { readJson, writeJson, readTextOr } from "../util.mjs";
 import { lsFilesCapped } from "../worktree.mjs";
 import { validate } from "../validate.mjs";
 import { checkImpactMap } from "./p2-map.mjs";
-import { codeMapSection } from "../codegraph.mjs";
+import { codeMapSection, codegraphMcpDirective, codegraphMcpServers } from "../codegraph.mjs";
 import { acceptArtifact, normWs, pauseRun, runWindow, writeDigest, writeTrustArtifact } from "./common.mjs";
 
 export async function run(ctx, state) {
@@ -116,6 +116,8 @@ async function runMerged(ctx, state) {
   sections.push({ name: "tracked-files", content: lsFilesCapped(ctx.repoRoot) });
   // Same code-map the split P2 mapper gets (advisory; null ⇒ today's behavior).
   const codeMap = codeMapSection(ctx);
+  const codegraphMcp = codegraphMcpDirective(ctx);
+  const mcpServers = codegraphMcpServers(ctx, "p1p2");
   if (codeMap) sections.push(codeMap);
 
   const label = `p1p2-frame-map-a${state.station_attempt}`;
@@ -129,9 +131,10 @@ async function runMerged(ctx, state) {
       `change_id: ${ctx.changeId}`,
       "This is a MERGED window (small change): do the frame job, then the map job, in one session.",
       `1. Convert the user story at ${state.story_path} into the system-spec (frame brief rules; verbatim user_story_quote per RQ).`,
-      "2. Trace every RQ onto this codebase into the impact-map (map brief rules; only real paths — each one is verified).",
+      "2. Trace every RQ onto this codebase into the impact-map (map brief rules; only real paths -- each one is verified).",
+      ...(codegraphMcp ? [codegraphMcp] : []),
       ...(codeMap
-        ? ["A compiler-derived code-map section is provided — use it to trace RQs to code before opening files; fall back to reading files only where it is silent (e.g. non-TypeScript code)."]
+        ? ["A compiler-derived code-map section is provided -- use it to trace RQs to code before opening files; fall back to reading files only where it is silent (e.g. non-TypeScript code)."]
         : []),
       "Assess baseline trust ONLY for the regions this change touches; estimate risk inputs honestly.",
       'End with ONLY this JSON object: {"system_spec": <system-spec JSON>, "impact_map": <impact-map JSON>}.',
@@ -139,6 +142,7 @@ async function runMerged(ctx, state) {
     schemaFile: wrapperPath,
     sandbox: "read-only",
     cwd: ctx.repoRoot,
+    mcpServers,
   });
 
   if (!json) {

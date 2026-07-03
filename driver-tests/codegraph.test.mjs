@@ -4,14 +4,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { Ledger } from "../driver/ledger.mjs";
 import { newKeyHex, canonicalJson, sha256Hex } from "../driver/util.mjs";
-import { buildCodeGraph, renderCodeMap } from "../driver/codegraph.mjs";
+import { buildCodeGraph, codeMapSection, codegraphMcpDirective, codegraphMcpServers, prepareCodeGraphMcp, renderCodeMap } from "../driver/codegraph.mjs";
 
 const OW = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(OW, "tools", "codegraph", "fixture");
@@ -80,6 +80,78 @@ test("code-graph: decode is deterministic (byte-stable across rebuilds)", { skip
   );
 });
 
+function writeStubCommand(dir, name, source) {
+  const path = join(dir, name);
+  writeFileSync(path, source, "utf8");
+  return path;
+}
+
+function mkMcpCtx(dir, overrides = {}) {
+  const status = writeStubCommand(dir, "cg-status.mjs", "process.exit(1);\n");
+  const init = writeStubCommand(dir, "cg-init.mjs", "console.log('initialized');\n");
+  const sync = writeStubCommand(dir, "cg-sync.mjs", "console.log('synced');\n");
+  const policy = {
+    project: {
+      codegraph: {
+        enable: true,
+        mode: "mcp_native",
+        mcp: {
+          cache_dir: ".codegraph-onw",
+          tools: "explore,impact,status",
+          stations: ["p2", "p1p2"],
+          prepare: {
+            status_argv: ["node", status],
+            init_argv: ["node", init],
+            sync_argv: ["node", sync],
+            timeout_ms: 120000,
+          },
+          ...(overrides.mcp ?? {}),
+        },
+      },
+    },
+  };
+  return {
+    policy,
+    owRoot: OW,
+    repoRoot: FIXTURE,
+    evidenceDir: dir,
+    paths: { codeGraph: join(dir, "code-graph.json") },
+    ledger: new Ledger(join(dir, "ledger.jsonl"), newKeyHex()),
+  };
+}
+
+test("code-graph mcp_native: prepares CodeGraph DB with recorded status/init runs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-cg-mcp-"));
+  const ctx = mkMcpCtx(dir);
+  const r = prepareCodeGraphMcp(ctx, { station: "p0", repoRoot: FIXTURE });
+
+  assert.equal(r.ok, true);
+  assert.equal(r.mode, "mcp_native");
+  assert.equal(r.action, "initialized");
+  assert.equal(r.cacheDir, ".codegraph-onw");
+  assert.deepEqual(ctx.ledger.byType("run").map((e) => e.payload.label), ["codegraph-mcp-status", "codegraph-mcp-init"]);
+});
+
+test("code-graph mcp_native: exposes native CodeGraph MCP only to impact discovery windows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-cg-mcp-"));
+  const ctx = mkMcpCtx(dir);
+
+  const p2 = codegraphMcpServers(ctx, "p2");
+  assert.equal(p2.length, 1);
+  assert.equal(p2[0].name, "codegraph");
+  assert.deepEqual(p2[0].args.slice(0, 4), ["serve", "--mcp", "--path", FIXTURE]);
+  assert.equal(p2[0].env.CODEGRAPH_DIR, ".codegraph-onw");
+  assert.equal(p2[0].env.CODEGRAPH_MCP_TOOLS, "explore,impact,status");
+  assert.equal(codegraphMcpServers(ctx, "p4").length, 0);
+  assert.match(codegraphMcpDirective(ctx), /codegraph_explore/);
+});
+
+test("code-graph mcp_native: legacy code-map injection stays off", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-cg-mcp-"));
+  const ctx = mkMcpCtx(dir);
+  writeFileSync(ctx.paths.codeGraph, JSON.stringify(FAKE_GRAPH), "utf8");
+  assert.equal(codeMapSection(ctx), null);
+});
 // renderCodeMap is the Phase-1 consumption-side: graph -> compact code-map text
 // injected into the map window. Pure function — no indexer needed, runs always.
 const FAKE_GRAPH = {
@@ -96,7 +168,7 @@ test("renderCodeMap: hubs first, reverse refs, deterministic", () => {
   const order = ["add", "multiply", "zonk"].map((n) => out.indexOf(n));
   assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], "hubs ordered first");
   // a real reverse edge surfaces in the rendered line
-  assert.match(out, /add \[function\] math\.ts:1 ← 2 refs: calc\.ts, main\.ts/);
+  assert.match(out, /add \[function\] math\.ts:1 -- 2 refs: calc\.ts, main\.ts/);
   assert.match(out, /zonk .*\(no external refs\)/);
   // self-references (def file) are not counted as reverse edges
   assert.equal(renderCodeMap(FAKE_GRAPH, { maxChars: 24000 }), out, "deterministic");

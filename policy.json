@@ -34,14 +34,32 @@
       }
     },
     "codegraph": {
-      "$comment": "P0 code-graph (A+B+C). enable=true builds a deterministic real-graph index of the baseline tree at P0 — advisory: a non-TS/missing-indexer target degrades to no-graph, never pauses. Two recorded steps (recordRun): index = official scip-typescript -> index.scip (official SCIP format); decode = vendored protobufjs decoder -> normalized byte-stable JSON graph with reverse adjacency (def->refs). Placeholders the driver fills: {repo} target root, {ow} one-n-workflow root, {out_scip}/{out_json} under evidence/. The indexer is a swappable seam (any compiler-grade indexer that emits SCIP).",
+      "$comment": "Advisory code intelligence for impact discovery. mode=decoded_json keeps the legacy scip-typescript -> decoded JSON -> prompt code-map path. mode=mcp_native prepares @colbymchenry/codegraph's local DB at P0, then exposes its native MCP tools only to P2 / merged P1P2 impact-discovery windows; no ONW graph JSON is generated or injected.",
       "enable": true,
+      "mode": "mcp_native",
       "index": { "argv": ["scip-typescript", "index", "--cwd", "{repo}", "--output", "{out_scip}", "--no-progress-bar", "--infer-tsconfig"], "timeout_ms": 600000 },
       "decode": { "argv": ["node", "{ow}/tools/codegraph/decode.mjs", "{out_scip}", "{out_json}"], "timeout_ms": 120000 },
       "map_inject": {
-        "$comment": "Phase 1 consumption-side. enable=true renders the P0 graph into a compact 'code-map' section injected into the map window (split P2 + merged P1), so the mapper traces RQs against compiler facts instead of opening files. This is the A/B switch: flip enable false to measure the same change with no graph context (each map window already records input/output tokens on its ledger 'window' event). max_chars caps the rendered map (hubs — most-referenced symbols — kept first; tail dropped with a count). Null graph (non-TS / P0 degraded) ⇒ no section, window behaves exactly as before.",
-        "enable": true,
+        "$comment": "Legacy decoded_json consumption-side. Ignored unless mode=decoded_json.",
+        "enable": false,
         "max_chars": 24000
+      },
+      "mcp": {
+        "$comment": "Native @colbymchenry/codegraph MCP arm. CODEGRAPH_DIR must be a plain directory name under the target repo; the driver adds it to .git/info/exclude and excludes it from the ONW framework pin.",
+        "bin": "codegraph",
+        "cache_dir": ".codegraph-onw",
+        "tools": "explore,impact,status",
+        "stations": ["p2", "p1p2"],
+        "no_watch": true,
+        "no_daemon": true,
+        "prepare": {
+          "status_argv": ["codegraph", "status", "--json", "{repo}"],
+          "init_argv": ["codegraph", "init", "{repo}"],
+          "sync_argv": ["codegraph", "sync", "--quiet", "{repo}"],
+          "timeout_ms": 600000,
+          "status_timeout_ms": 120000,
+          "sync_timeout_ms": 120000
+        }
       }
     }
   },

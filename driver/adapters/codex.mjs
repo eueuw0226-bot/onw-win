@@ -19,7 +19,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { atomicWriteFile, ensureDir, killProcessTree, win32SpawnArgs } from "../util.mjs";
 import { extractJson } from "../recorder.mjs";
 
@@ -29,7 +29,32 @@ export const ADAPTER_NAME = "codex-exec";
 // (measured live, codex-cli 0.137.0: --color/-C/-s are rejected with exit 2;
 // cwd and sandbox are restored from the resumed session itself). Keep this a
 // pure function — the flag-set mismatch burned a live run once already.
-export function buildArgv({ resumeSessionId, cwd, sandbox, lastMsgPath, outputSchemaPath, model }) {
+function tomlString(value) {
+  return JSON.stringify(String(value));
+}
+
+function tomlArray(values) {
+  return `[${values.map((v) => tomlString(v)).join(", ")}]`;
+}
+
+function tomlInlineTable(obj) {
+  const entries = Object.entries(obj ?? {});
+  return `{${entries.map(([k, v]) => `${k}=${tomlString(v)}`).join(", ")}}`;
+}
+
+function pushMcpConfigArgs(argv, mcpServers = []) {
+  for (const server of mcpServers) {
+    if (!server?.name || !server?.command) continue;
+    const prefix = `mcp_servers.${server.name}`;
+    argv.push("-c", `${prefix}.command=${tomlString(server.command)}`);
+    argv.push("-c", `${prefix}.args=${tomlArray(server.args ?? [])}`);
+    if (server.env && Object.keys(server.env).length) {
+      argv.push("-c", `${prefix}.env=${tomlInlineTable(server.env)}`);
+    }
+  }
+}
+
+export function buildArgv({ resumeSessionId, cwd, sandbox, lastMsgPath, outputSchemaPath, model, mcpServers = [] }) {
   const argv = ["exec"];
   if (resumeSessionId) {
     argv.push("resume", resumeSessionId, "--json", "--skip-git-repo-check", "-o", lastMsgPath);
@@ -46,6 +71,7 @@ export function buildArgv({ resumeSessionId, cwd, sandbox, lastMsgPath, outputSc
     if (sandbox === "bypass") argv.push("--dangerously-bypass-approvals-and-sandbox");
     else argv.push("-s", sandbox);
     argv.push("--skip-git-repo-check", "-o", lastMsgPath);
+    pushMcpConfigArgs(argv, mcpServers);
   }
   if (outputSchemaPath) argv.push("--output-schema", outputSchemaPath);
   if (model) argv.push("-m", model);
@@ -62,11 +88,12 @@ export function spawnWindow({
   model = null,
   timeoutMs = 1_800_000,
   logPath = null,
+  mcpServers = [],
   binary = process.env.ONW_CODEX_BIN || "codex",
 }) {
   const scratch = mkdtempSync(join(tmpdir(), "onw-codex-"));
   const lastMsgPath = join(scratch, "last-message.txt");
-  const argv = buildArgv({ resumeSessionId, cwd, sandbox, lastMsgPath, outputSchemaPath, model });
+  const argv = buildArgv({ resumeSessionId, cwd, sandbox, lastMsgPath, outputSchemaPath, model, mcpServers: resumeSessionId ? [] : mcpServers });
 
   return new Promise((resolve) => {
     const started = Date.now();
@@ -200,5 +227,11 @@ export function writeStubScript(path, { events, lastMessage, exitCode = 0 }) {
     `  process.exit(${exitCode});`,
     "});",
   ].join("\n");
+  if (process.platform === "win32" && path.toLowerCase().endsWith(".cmd")) {
+    const jsPath = `${path}.mjs`;
+    writeFileSync(jsPath, script);
+    writeFileSync(path, `@echo off\r\nnode "%~dp0${basename(jsPath)}" %*\r\n`);
+    return;
+  }
   writeFileSync(path, script, { mode: 0o755 });
 }

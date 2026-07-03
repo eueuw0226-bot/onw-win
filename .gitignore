@@ -6,3 +6,4 @@ evidence/
 *.scip
 .DS_Store
 Thumbs.db
+.codegraph-onw/

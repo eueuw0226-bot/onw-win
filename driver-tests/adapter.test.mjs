@@ -18,13 +18,30 @@ test("buildArgv: resume uses only resume-supported flags (no --color/-C/-s)", ()
   assert.ok(resume.includes("--json") && resume.includes("-o") && resume.at(-1) === "-");
 });
 
+
+test("buildArgv: fresh windows can inject per-window MCP servers", () => {
+  const server = {
+    name: "codegraph",
+    command: "codegraph",
+    args: ["serve", "--mcp", "--path", "C:\\repo", "--no-watch"],
+    env: { CODEGRAPH_DIR: ".codegraph-onw", CODEGRAPH_MCP_TOOLS: "explore,impact,status" },
+  };
+  const fresh = buildArgv({ resumeSessionId: null, cwd: "/wt", sandbox: "read-only", lastMsgPath: "/tmp/x", outputSchemaPath: null, model: null, mcpServers: [server] });
+  assert.ok(fresh.includes('-c'), "fresh argv carries config overrides");
+  assert.ok(fresh.includes('mcp_servers.codegraph.command="codegraph"'));
+  assert.ok(fresh.some((a) => a.startsWith("mcp_servers.codegraph.args=") && a.includes("--mcp") && a.includes("--no-watch")));
+  assert.ok(fresh.some((a) => a.startsWith("mcp_servers.codegraph.env=") && a.includes('CODEGRAPH_DIR=".codegraph-onw"')));
+
+  const resume = buildArgv({ resumeSessionId: "sess-1", cwd: "/wt", sandbox: "read-only", lastMsgPath: "/tmp/x", outputSchemaPath: null, model: null, mcpServers: [server] });
+  assert.ok(!resume.some((a) => String(a).includes("mcp_servers.")), "resume inherits the original session tool surface");
+});
 function tmp() {
   return mkdtempSync(join(tmpdir(), "onw-adapter-"));
 }
 
 test("spawnWindow parses thread id, usage, and structured last message", async () => {
   const dir = tmp();
-  const stub = join(dir, "codex-stub.mjs");
+  const stub = join(dir, process.platform === "win32" ? "codex-stub.cmd" : "codex-stub.mjs");
   writeStubScript(stub, {
     events: [
       { type: "thread.started", thread_id: "thread-123" },
@@ -53,7 +70,7 @@ test("spawnWindow parses thread id, usage, and structured last message", async (
 
 test("spawnWindow tolerates banner noise between JSONL lines", async () => {
   const dir = tmp();
-  const stub = join(dir, "stub.mjs");
+  const stub = join(dir, process.platform === "win32" ? "stub.cmd" : "stub.mjs");
   // writeStubScript only emits JSON lines; emulate noise via an event-free run
   writeStubScript(stub, { events: [{ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }], lastMessage: "plain text answer" });
   const res = await spawnWindow({ prompt: "x", cwd: dir, binary: stub });
@@ -64,7 +81,7 @@ test("spawnWindow tolerates banner noise between JSONL lines", async () => {
 
 test("spawnWindow reports nonzero exit", async () => {
   const dir = tmp();
-  const stub = join(dir, "stub.mjs");
+  const stub = join(dir, process.platform === "win32" ? "stub.cmd" : "stub.mjs");
   writeStubScript(stub, { events: [], lastMessage: "", exitCode: 2 });
   const res = await spawnWindow({ prompt: "x", cwd: dir, binary: stub });
   assert.equal(res.ok, false);
