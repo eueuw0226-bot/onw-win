@@ -7,7 +7,7 @@
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { recordRun } from "./recorder.mjs";
+import { recordRun, extractJson } from "./recorder.mjs";
 import { ensureDir, readJson } from "./util.mjs";
 import { git } from "./worktree.mjs";
 
@@ -149,8 +149,21 @@ export function prepareCodeGraphMcp(ctx, { station = "p0", repoRoot = ctx.repoRo
     env,
   });
 
-  if (!statusRun.ok) {
-    const initRun = recordRun(ctx.ledger, ctx.evidenceDir, {
+  // A 0 exit from `codegraph status` does NOT mean the graph is built: for a
+  // project it has never indexed, status still exits 0 with a body of
+  // {"initialized":false,"lastIndexed":null}. Gate on the PARSED body, not the
+  // command exit code. The original `if (!statusRun.ok)` did the latter, so on a
+  // fresh project it skipped `init` and ran `sync` against an un-indexed repo —
+  // which fails (exit 1, empty output) and silently degrades the whole codegraph
+  // arm (P2 then falls back to plain read/search). Treat "cannot confirm
+  // initialized:true" (command failed, unparseable body, or initialized!==true)
+  // as not-initialized and run `init` first.
+  const status = statusRun.ok ? extractJson(statusRun.stdout) : null;
+  const initialized = status?.initialized === true;
+
+  let initRun = null;
+  if (!initialized) {
+    initRun = recordRun(ctx.ledger, ctx.evidenceDir, {
       station,
       label: "codegraph-mcp-init",
       argv: subst(cfg.prepare?.init_argv ?? [bin, "init", "{repo}"], vars),
@@ -159,9 +172,13 @@ export function prepareCodeGraphMcp(ctx, { station = "p0", repoRoot = ctx.repoRo
       env,
     });
     if (!initRun.ok) return { ok: false, mode: "mcp_native", stage: "init", statusRun, initRun, cacheDir: vars.cacheDir };
-    return { ok: true, mode: "mcp_native", action: "initialized", statusRun, initRun, cacheDir: vars.cacheDir };
   }
 
+  // Always sync after ensuring the project is initialized. For a fresh `init`
+  // this populates/refreshes the index to the current tree; for an already
+  // initialized project it is the incremental update. Either way the graph now
+  // reflects the code P2 will query, and readiness (ok) is tied to the sync that
+  // actually leaves a queryable index — not to init alone.
   const syncRun = recordRun(ctx.ledger, ctx.evidenceDir, {
     station,
     label: "codegraph-mcp-sync",
@@ -170,8 +187,8 @@ export function prepareCodeGraphMcp(ctx, { station = "p0", repoRoot = ctx.repoRo
     timeoutMs: cfg.prepare?.sync_timeout_ms ?? 120000,
     env,
   });
-  if (!syncRun.ok) return { ok: false, mode: "mcp_native", stage: "sync", statusRun, syncRun, cacheDir: vars.cacheDir };
-  return { ok: true, mode: "mcp_native", action: "synced", statusRun, syncRun, cacheDir: vars.cacheDir };
+  if (!syncRun.ok) return { ok: false, mode: "mcp_native", stage: "sync", statusRun, initRun, syncRun, cacheDir: vars.cacheDir };
+  return { ok: true, mode: "mcp_native", action: initRun ? "initialized" : "synced", statusRun, initRun, syncRun, cacheDir: vars.cacheDir };
 }
 
 export function codegraphMcpServer(ctx) {

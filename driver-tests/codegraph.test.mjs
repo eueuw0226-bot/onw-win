@@ -87,7 +87,10 @@ function writeStubCommand(dir, name, source) {
 }
 
 function mkMcpCtx(dir, overrides = {}) {
-  const status = writeStubCommand(dir, "cg-status.mjs", "process.exit(1);\n");
+  // Default status stub models a status COMMAND failure (exit 1). Override
+  // `statusSource` to model `codegraph status` exiting 0 with a JSON body
+  // (initialized true/false) — the real-world shape this driver must gate on.
+  const status = writeStubCommand(dir, "cg-status.mjs", overrides.statusSource ?? "process.exit(1);\n");
   const init = writeStubCommand(dir, "cg-init.mjs", "console.log('initialized');\n");
   const sync = writeStubCommand(dir, "cg-sync.mjs", "console.log('synced');\n");
   const policy = {
@@ -120,16 +123,41 @@ function mkMcpCtx(dir, overrides = {}) {
   };
 }
 
-test("code-graph mcp_native: prepares CodeGraph DB with recorded status/init runs", () => {
+test("code-graph mcp_native: status command failure => init then sync", () => {
   const dir = mkdtempSync(join(tmpdir(), "onw-cg-mcp-"));
-  const ctx = mkMcpCtx(dir);
+  const ctx = mkMcpCtx(dir); // default status stub exits 1 (command failure)
   const r = prepareCodeGraphMcp(ctx, { station: "p0", repoRoot: FIXTURE });
 
   assert.equal(r.ok, true);
   assert.equal(r.mode, "mcp_native");
   assert.equal(r.action, "initialized");
   assert.equal(r.cacheDir, ".codegraph-onw");
-  assert.deepEqual(ctx.ledger.byType("run").map((e) => e.payload.label), ["codegraph-mcp-status", "codegraph-mcp-init"]);
+  // sync ALWAYS follows a fresh init so the new index is populated to HEAD.
+  assert.deepEqual(ctx.ledger.byType("run").map((e) => e.payload.label), ["codegraph-mcp-status", "codegraph-mcp-init", "codegraph-mcp-sync"]);
+});
+
+// Regression for the codegraph-arm silent-degrade bug: `codegraph status` exits
+// 0 for a never-indexed project but its body says initialized:false. The driver
+// must gate on the body and run `init` (then sync) — NOT jump straight to sync,
+// which fails against an un-indexed repo.
+test("code-graph mcp_native: status exit 0 but initialized:false => init then sync", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-cg-mcp-"));
+  const ctx = mkMcpCtx(dir, { statusSource: "console.log(JSON.stringify({ initialized: false, lastIndexed: null }));\n" });
+  const r = prepareCodeGraphMcp(ctx, { station: "p0", repoRoot: FIXTURE });
+
+  assert.equal(r.ok, true);
+  assert.equal(r.action, "initialized");
+  assert.deepEqual(ctx.ledger.byType("run").map((e) => e.payload.label), ["codegraph-mcp-status", "codegraph-mcp-init", "codegraph-mcp-sync"]);
+});
+
+test("code-graph mcp_native: status exit 0 and initialized:true => sync only, no init", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onw-cg-mcp-"));
+  const ctx = mkMcpCtx(dir, { statusSource: "console.log(JSON.stringify({ initialized: true, lastIndexed: '2026-01-01T00:00:00Z' }));\n" });
+  const r = prepareCodeGraphMcp(ctx, { station: "p0", repoRoot: FIXTURE });
+
+  assert.equal(r.ok, true);
+  assert.equal(r.action, "synced");
+  assert.deepEqual(ctx.ledger.byType("run").map((e) => e.payload.label), ["codegraph-mcp-status", "codegraph-mcp-sync"]);
 });
 
 test("code-graph mcp_native: exposes native CodeGraph MCP only to impact discovery windows", () => {
