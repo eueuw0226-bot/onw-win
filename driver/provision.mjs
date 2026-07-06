@@ -20,6 +20,7 @@ import { get as httpsGet } from "node:https";
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { recordRun } from "./recorder.mjs";
+import { deriveTopology, derivedHealthUrl } from "./topology.mjs";
 import { win32SpawnArgs, killProcessTree, writeJson, ensureDir } from "./util.mjs";
 import { git } from "./worktree.mjs";
 
@@ -171,20 +172,35 @@ export async function provision(ctx, state, wt) {
     if (!r.ok) return finishBlocked(`db step '${step.label}' failed (run ${r.run_id}, exit ${r.exit_code})`);
   }
 
-  // 3) Servers — long-running: spawn, don't await, poll health
+  // 3) Servers — long-running: spawn, don't await, poll health.
+  // health_url is DERIVED from the project's own config (deriveTopology: backend
+  // .env PORT / main.ts setGlobalPrefix, frontend vite server.port) unless a
+  // server pins an explicit health_url override in policy. This removes the
+  // per-target manual policy edit the kevin-canonical hardcoded shape used to
+  // force (US-040 had to hand-fix :4000/api/v1 → :3000/api before it could start).
+  const topology = deriveTopology(ctx.repoRoot, {
+    backendCwd: cfg.servers?.find((s) => s.name === "backend")?.cwd,
+    frontendCwd: cfg.servers?.find((s) => s.name === "frontend")?.cwd,
+  });
+  report.topology = topology;
   for (const s of cfg.servers ?? []) {
+    const healthUrl = s.health_url ?? derivedHealthUrl(s.name, topology);
+    if (!healthUrl) {
+      return finishBlocked(`server '${s.name}' has no health_url and none could be derived — add an explicit health_url in policy`);
+    }
     const child = spawnServer(s, wt.path);
     handles.push({ name: s.name, child });
     const startedAt = Date.now();
-    const healthy = await waitHealthy(s.health_url, s.ready_timeout_ms ?? 60000);
+    const healthy = await waitHealthy(healthUrl, s.ready_timeout_ms ?? 60000);
     report.servers.push({
       name: s.name,
       pid: child.pid ?? null,
-      health_url: s.health_url,
+      health_url: healthUrl,
+      health_url_source: s.health_url ? "policy override" : "derived",
       health: healthy ? "ok" : "timeout",
       waited_ms: Date.now() - startedAt,
     });
-    if (!healthy) return finishBlocked(`server '${s.name}' not healthy at ${s.health_url} within ${s.ready_timeout_ms ?? 60000}ms`);
+    if (!healthy) return finishBlocked(`server '${s.name}' not healthy at ${healthUrl} within ${s.ready_timeout_ms ?? 60000}ms`);
   }
 
   // 4) Optional smoke — one-shot recordRun (login → API → frontend, kevin-style)
