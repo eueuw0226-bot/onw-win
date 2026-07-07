@@ -17,7 +17,7 @@
 import { spawn } from "node:child_process";
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
-import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { recordRun } from "./recorder.mjs";
 import { deriveTopology, derivedHealthUrl } from "./topology.mjs";
@@ -124,6 +124,36 @@ function removeEnvFiles(wtPath, envFiles = []) {
   }
 }
 
+// checkResetGuard: a db.steps sequence that RESETS (wipes) the DB runs against
+// whatever DATABASE_URL the copied .env carries; if that points at a shared/prod
+// DB the reset destroys it. Before running the steps we scan the copied env files
+// for a connection string and require a disposable-DB marker — matching ONLY the
+// marker substring, never the DB dialect, so this stays DB-agnostic. Returns { state }:
+//   "disabled"   — reset_guard [] / absent: caller runs steps unguarded
+//   "unverified" — guard on but no DATABASE_URL found: caller proceeds (can't judge)
+//   "ok"         — every URL found contains a marker: safe to wipe
+//   "unsafe"     — a URL is missing every marker: caller must block (advisory)
+export function checkResetGuard(wtPath, cfg) {
+  const markers = cfg.db?.reset_guard;
+  if (!Array.isArray(markers) || markers.length === 0) return { state: "disabled" };
+  const urls = [];
+  for (const rel of cfg.env_files ?? []) {
+    let text;
+    try {
+      text = readFileSync(join(wtPath, rel), "utf8");
+    } catch {
+      continue; // env file absent in the worktree ⇒ nothing to inspect
+    }
+    for (const m of text.matchAll(/^\s*(?:DATABASE_URL|DB_URL|MONGODB_URI|MYSQL_URL|POSTGRES_URL)\s*=\s*(.+?)\s*$/gim)) {
+      urls.push(m[1].replace(/^["']|["']$/g, "").trim());
+    }
+  }
+  if (urls.length === 0) return { state: "unverified", urls };
+  const lc = markers.map((s) => String(s).toLowerCase());
+  const safe = urls.every((u) => lc.some((mk) => u.toLowerCase().includes(mk)));
+  return { state: safe ? "ok" : "unsafe", urls };
+}
+
 // provision: bring up DB + servers in the worktree. Returns one of:
 //   { skipped: true,  handles: [] }                        — no provision config (caller runs e2e directly: legacy behaviour)
 //   { ready: true,    handles, reportPath }                — stack up → run e2e
@@ -156,6 +186,19 @@ export async function provision(ctx, state, wt) {
 
   // 1) .env into the worktree (gitignored ⇒ absent from the checkout)
   report.env_files = copyEnvFiles(ctx.repoRoot, wt.path, cfg.env_files);
+
+  // 1a) reset guard — the db.steps may WIPE the DB the copied .env points at.
+  // Refuse (advisory block) if that DATABASE_URL doesn't look like a disposable
+  // test DB, so a shared/prod URL is never destroyed. DB-agnostic (marker match only).
+  const guard = checkResetGuard(wt.path, cfg);
+  report.db.reset_guard = guard.state;
+  if (guard.state === "unsafe") {
+    return finishBlocked(
+      `db reset guard: E2E DATABASE_URL doesn't look like a disposable test DB ` +
+        `(need one of: ${cfg.db.reset_guard.join(", ")}). Refusing to run db.steps that may WIPE it. ` +
+        `Point E2E at a throwaway DB, or set project.e2e.provision.db.reset_guard: [] to bypass.`,
+    );
+  }
 
   // 2) DB steps — one-shot, via recordRun (pin re-verified, ledgered as `run`)
   for (const step of cfg.db?.steps ?? []) {
