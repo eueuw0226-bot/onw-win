@@ -83,6 +83,20 @@ export async function run(ctx, state) {
       summary: (result.report?.summary ?? "").slice(0, 300),
     });
 
+    // P-3: distilled per-task handoff. Keep each done task's summary + files so
+    // that a FRESH / reset build session (the !resumeId branch below) starts
+    // informed — inheriting prior tasks' decisions instead of re-reading the
+    // whole worktree blind (Cognition: coding subtasks are coupled; a summary-
+    // only handoff must carry decisions, not just outcomes). Keyed by id so a
+    // retry overwrites; rendered only for tasks tasks.md marks done.
+    state.build.done_summaries = {
+      ...(state.build.done_summaries ?? {}),
+      [next.id]: {
+        summary: (result.report?.summary ?? "").slice(0, 800),
+        files: (result.report?.files_touched ?? []).slice(0, 20),
+      },
+    };
+
     // checkpoint — driver-run, from the main tree, inside the worktree
     const cp = recordRun(ctx.ledger, ctx.evidenceDir, {
       station: "p4",
@@ -317,6 +331,25 @@ function recitation(tasks, current) {
   return lines.join("\n");
 }
 
+// P-3: distilled handoff for a FRESH / reset build session — each DONE task's
+// build-report summary + files, so the new session inherits prior tasks'
+// decisions instead of re-deriving them from the worktree. Only tasks tasks.md
+// marks done are shown (matches the [x] checklist). Total capped so the handoff
+// stays a digest, never a transcript (the whole point of resetting the session).
+export function renderDoneSummaries(tasks, summaries = {}) {
+  const lines = [];
+  for (const t of tasks) {
+    if (!t.done) continue;
+    const s = summaries[t.id];
+    if (!s?.summary) continue;
+    const files = (s.files ?? []).length ? ` [files: ${s.files.join(", ")}]` : "";
+    lines.push(`- ${t.id}: ${s.summary}${files}`);
+  }
+  if (!lines.length) return null;
+  const out = lines.join("\n");
+  return out.length > 8000 ? `${out.slice(0, 8000)}\n…(earlier task summaries truncated)` : out;
+}
+
 async function buildWindow(ctx, state, wt, task, tasks, label) {
   const directive = [
     `Current task: ${task.id} [${task.tag}] ${task.text}`,
@@ -391,6 +424,11 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
         ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
         ...(unconsumed.length
           ? [{ name: "human-answers", content: unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n") }]
+          : []),
+        // P-3: a fresh/reset session did not see prior tasks being built — hand it
+        // the distilled done-so-far digest so it stays consistent with them.
+        ...(renderDoneSummaries(tasks, state.build.done_summaries)
+          ? [{ name: "work-done-so-far", content: renderDoneSummaries(tasks, state.build.done_summaries) }]
           : []),
         { name: "tasks-recitation", content: recitation(tasks, task) },
       ],

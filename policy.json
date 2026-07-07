@@ -81,8 +81,8 @@
     "$comment_auto_diagnose": "Spawn ONE read-only diagnostician window that investigates the worktree and returns a concrete hint, queued into pending_hints. Fires at TWO moments on P4: (1) EARLY — the first no-forward-progress checkpoint red of a streak, governed by quotas.auto_diagnose_before_pause, where the builder retries automatically with the hint (no human); and (2) at a self-fix quota trip (checkpoint-quota / bounce-quota T1), where the hint is surfaced in the pause-report so the human only chooses `retry`. Guidance, not authority: the early auto-retry is bounded (1 round by default) and the driver still re-runs the checkpoint as evidence; once that round is spent the human gates every further cycle — never an unbounded auto-loop. Default on; set false to disable (then the run falls back to blind retry until the quota trips).",
     "auto_diagnose": true,
     "budgets": {
-      "$comment": "input-token ceilings (B2 配給). default: per window spawn — a breach is a recorded fact on the window event, never silent (B0: P3 single window measured 468K). p4_session: a build session whose cumulative input crosses this is retired and the next window starts fresh (recitation = handoff; B0 measured 49.3M of session re-reads). Calibrate at B3.",
-      "default_input_tokens": 500000,
+      "$comment": "input-token ceilings (B2 配給). default_input_tokens: a per-window 'this window pulled in a LOT of context' flag on the window event (budget_exceeded) — NOT a hard limit, never silent. RECALIBRATED 2026-07-07 from 500K→4M: at 500K it fired on ~19/21 windows (a resumed codex build turn legitimately re-sends millions of mostly-CACHED prefix tokens), so it was noise; 4M flags only the genuinely oversized turns worth noticing. Effective cost is tracked separately in metrics.cache (cached reads bill ~0.1x). p4_session: a build session whose cumulative input crosses this is retired and the next window starts fresh (recitation + done-summaries = handoff; B0 measured 49.3M of session re-reads). Calibrate at B3.",
+      "default_input_tokens": 4000000,
       "p4_session_input_tokens": 16000000
     }
   },

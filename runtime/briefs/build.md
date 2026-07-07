@@ -44,3 +44,10 @@ checkbox advances.
 The current task's change is complete in the worktree, and your final message
 is exactly one build-report JSON object (your output schema): status `done`
 with the files you touched, or `blocked` with a precise reason.
+
+Write the `summary` for a LATER task that may inherit only your summary — not
+your full context (a fresh build session can be started mid-run). So capture the
+key DECISIONS and their rationale a follow-on task needs to stay consistent:
+names you chose (DTO fields, endpoints, types, i18n keys), the shape/structure
+you settled on, and any non-obvious choice — not just "what" but "why/how". Keep
+it tight (a few sentences), decisions over narration.

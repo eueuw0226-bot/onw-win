@@ -222,6 +222,78 @@ export async function runWindow(ctx, state, {
   return { res, json, problems: [], promptLines };
 }
 
+// Parallel sibling of runWindow, for INDEPENDENT read-only windows (the B2
+// explorers). The codex spawns run concurrently — spawnWindow touches no shared
+// state (its own child process + its own log file) — but EVERY ledger append and
+// state write is deferred to a SERIAL phase in deterministic spec order, because
+// the ledger is a hash-linked chain and a concurrent append would race prev_hash
+// and corrupt the audit chain. Returns one { res, json, problems } per spec, in
+// input order. Use ONLY where the windows do not write the tree and do not
+// depend on one another (⇒ a fresh session each; no resumeSessionId).
+export async function runWindowsParallel(ctx, state, specs) {
+  if (!specs.length) return [];
+  assertPinFresh(ctx);
+  ensureDir(ctx.paths.windowsDir);
+  const { spawnWindow } = getAdapter(ctx.policy);
+  const model = ctx.policy.windows?.model ?? null;
+  const timeoutMs = ctx.policy.windows?.timeout_ms ?? 1_800_000;
+
+  const prepared = specs.map((spec) => {
+    const brief = [spec.briefName].flat().map((n) => loadBrief(spec.briefsDir ?? ctx.briefsDir, n)).join("\n\n---\n\n");
+    const prompt = buildPrompt({ brief, files: spec.files ?? [], sections: spec.sections ?? [], directive: spec.directive });
+    const schemaPath = spec.schemaFile ? (isAbsolute(spec.schemaFile) ? spec.schemaFile : join(ctx.schemasDir, spec.schemaFile)) : null;
+    return { spec, prompt, schemaPath, promptLines: prompt.split("\n").length, manifest: (spec.files ?? []).map((f) => f.label) };
+  });
+
+  // parallel phase — pure I/O, no ledger/state writes
+  const spawned = await Promise.all(prepared.map((p) => spawnWindow({
+    prompt: p.prompt,
+    cwd: p.spec.cwd,
+    sandbox: p.spec.sandbox,
+    outputSchemaPath: p.schemaPath,
+    resumeSessionId: null,
+    model,
+    timeoutMs,
+    logPath: join(ctx.paths.windowsDir, `${p.spec.label}.log`),
+    mcpServers: p.spec.mcpServers ?? [],
+  })));
+
+  // serial phase — validate, one in-session schema-retry, ledger append; ORDER
+  const out = [];
+  for (let i = 0; i < prepared.length; i++) {
+    const { spec, schemaPath, promptLines, manifest } = prepared[i];
+    let res = spawned[i];
+    let json = res.lastJson;
+    let problems = schemaPath && json ? validate(json, readJson(schemaPath)) : json ? [] : ["final message is not valid JSON"];
+    appendWindowEvent(ctx, { station: spec.station, label: spec.label, res, schemaOk: Boolean(json && !problems.length), promptLines, manifest });
+    if ((!json || problems.length) && res.sessionId && res.ok) {
+      const feedback = [
+        "Your final message failed schema validation:",
+        ...(problems.length ? problems.map((p) => `- ${p}`) : ["- output was not parseable JSON"]),
+        "",
+        "Reply with ONLY the corrected JSON object — no prose, no code fences.",
+      ].join("\n");
+      assertPinFresh(ctx);
+      res = await spawnWindow({
+        prompt: feedback,
+        cwd: spec.cwd,
+        sandbox: spec.sandbox,
+        outputSchemaPath: schemaPath,
+        resumeSessionId: res.sessionId,
+        model,
+        timeoutMs,
+        logPath: join(ctx.paths.windowsDir, `${spec.label}-retry.log`),
+      });
+      json = res.lastJson;
+      problems = schemaPath && json ? validate(json, readJson(schemaPath)) : json ? [] : ["final message is not valid JSON"];
+      appendWindowEvent(ctx, { station: spec.station, label: `${spec.label}-retry`, res, schemaOk: Boolean(json && !problems.length), promptLines: feedback.split("\n").length });
+    }
+    out.push({ res, json: (!json || problems.length) ? null : json, problems });
+  }
+  saveState(ctx, state);
+  return out;
+}
+
 export function fileExistsInRepo(repoRoot, relPath) {
   return existsSync(join(repoRoot, relPath));
 }

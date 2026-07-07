@@ -13,7 +13,7 @@ import { readJson, writeJson, readTextOr } from "../util.mjs";
 import { lsFilesCapped, matchGlob } from "../worktree.mjs";
 import { decideTrack, impactSurface } from "../risk.mjs";
 import { codeMapSection, codegraphMcpDirective, codegraphMcpServers } from "../codegraph.mjs";
-import { acceptArtifact, fileExistsInRepo, pauseRun, runWindow, writeDigest, writeTrustArtifact } from "./common.mjs";
+import { acceptArtifact, fileExistsInRepo, pauseRun, runWindow, runWindowsParallel, writeDigest, writeTrustArtifact } from "./common.mjs";
 
 export async function run(ctx, state) {
   const systemSpec = readJson(ctx.paths.systemSpec);
@@ -152,6 +152,11 @@ async function runExplorers(ctx, state, systemSpec, impactMap) {
   const rqLines = systemSpec.rqs.map((r) => `${r.rq_id}: ${r.statement}`).join("\n");
   const reports = [];
   const failedRoles = [];
+  // The explorers are independent, read-only, advisory windows over the same
+  // workspace — nothing they do depends on another's result — so they run
+  // concurrently (runWindowsParallel: spawns in parallel, ledger writes stay
+  // serial). Build one spec per role that has territory in this change.
+  const specs = [];
   for (const [role, globs] of Object.entries(cfg.roles)) {
     const domain = allPaths.filter((p) => globs.some((g) => matchGlob(p, g)));
     if (!domain.length) continue; // role has no territory in this change
@@ -165,10 +170,10 @@ async function runExplorers(ctx, state, systemSpec, impactMap) {
       .filter(Boolean)
       .join("\n");
 
-    const label = `p2-explorer-${role}-a${state.station_attempt}`;
-    const { json } = await runWindow(ctx, state, {
+    specs.push({
+      role,
       station: "p2",
-      label,
+      label: `p2-explorer-${role}-a${state.station_attempt}`,
       briefName: `explorer-${role}`,
       briefsDir: ctx.rolesDir,
       sections: [
@@ -186,7 +191,12 @@ async function runExplorers(ctx, state, systemSpec, impactMap) {
       sandbox: "read-only",
       cwd: ctx.repoRoot,
     });
+  }
 
+  const results = await runWindowsParallel(ctx, state, specs);
+  for (let i = 0; i < specs.length; i++) {
+    const { role, label } = specs[i];
+    const json = results[i]?.json ?? null;
     if (!json || json.role !== role) {
       failedRoles.push(role); // advisory window: a failed explorer degrades, never kills
       continue;
