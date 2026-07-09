@@ -17,7 +17,7 @@
 import { spawn } from "node:child_process";
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
-import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { recordRun } from "./recorder.mjs";
 import { deriveTopology, derivedHealthUrl } from "./topology.mjs";
@@ -154,6 +154,54 @@ export function checkResetGuard(wtPath, cfg) {
   return { state: safe ? "ok" : "unsafe", urls };
 }
 
+// isolatedDbUrl: rewrite the db-name segment of a URL-style DSN so e2e targets a
+// dedicated throwaway DB. Handles scheme://authority/DBNAME?query — the db name is
+// the segment between the authority's first "/" and the "?"/"#"/end. A DSN with no
+// such segment (e.g. a SQLite file path, or a bare host with no db) is returned
+// unchanged with changed:false, so the caller leaves it to reset_guard's judgement.
+// Pure string surgery ⇒ DB-agnostic (postgres/mysql/mongo URLs all share this shape).
+export function isolatedDbUrl(url, { database = null, suffix = "_e2e" } = {}) {
+  const m = String(url).match(/^([a-z][a-z0-9+.-]*:\/\/[^/]+\/)([^/?#]+)(.*)$/i);
+  if (!m) return { url, changed: false, db: null };
+  const [, head, name, tail] = m;
+  const next = database ?? `${name}${suffix}`;
+  if (next === name) return { url, changed: false, db: name };
+  return { url: `${head}${next}${tail}`, changed: true, from: name, db: next };
+}
+
+// isolateEnvDbUrls: rewrite DATABASE_URL (+ siblings) in the WORKTREE's copied env
+// files to an isolated e2e DB (<dev-db> + e2e_suffix, or e2e_database if pinned).
+// Mutates ONLY the worktree copy — the main-tree .env is never touched, so there is
+// nothing to switch back and a crash mid-run cannot strand the developer's env. The
+// _e2e-marked URL it produces also satisfies reset_guard automatically. Returns a
+// per-rewrite summary ({file, from, to}[]) for environment-ready.json.
+function isolateEnvDbUrls(wtPath, cfg) {
+  const { e2e_database = null, e2e_suffix = "_e2e" } = cfg.db ?? {};
+  const summary = [];
+  for (const rel of cfg.env_files ?? []) {
+    const p = join(wtPath, rel);
+    let text;
+    try {
+      text = readFileSync(p, "utf8");
+    } catch {
+      continue; // env file absent in the worktree ⇒ nothing to rewrite
+    }
+    let touched = false;
+    const next = text.replace(
+      /^(\s*(?:DATABASE_URL|DB_URL|MONGODB_URI|MYSQL_URL|POSTGRES_URL)\s*=\s*)(["']?)(.+?)\2(\s*)$/gim,
+      (whole, key, quote, val, trail) => {
+        const r = isolatedDbUrl(val, { database: e2e_database, suffix: e2e_suffix });
+        if (!r.changed) return whole;
+        touched = true;
+        summary.push({ file: rel, from: r.from, to: r.db });
+        return `${key}${quote}${r.url}${quote}${trail}`;
+      },
+    );
+    if (touched) writeFileSync(p, next, "utf8");
+  }
+  return summary;
+}
+
 // provision: bring up DB + servers in the worktree. Returns one of:
 //   { skipped: true,  handles: [] }                        — no provision config (caller runs e2e directly: legacy behaviour)
 //   { ready: true,    handles, reportPath }                — stack up → run e2e
@@ -187,7 +235,18 @@ export async function provision(ctx, state, wt) {
   // 1) .env into the worktree (gitignored ⇒ absent from the checkout)
   report.env_files = copyEnvFiles(ctx.repoRoot, wt.path, cfg.env_files);
 
-  // 1a) reset guard — the db.steps may WIPE the DB the copied .env points at.
+  // 1a) isolate the e2e DB (opt-in: db.isolate). Rewrite the WORKTREE COPY's
+  // DATABASE_URL to a dedicated throwaway DB (<dev-db>_e2e) so the reset never
+  // touches the dev DB. Only the copy is mutated ⇒ the dev .env is untouched, so
+  // there is nothing to restore and a crash cannot strand it. The steps below
+  // (prisma db push --force-reset) create the isolated DB if it does not yet exist;
+  // a tool that will not auto-create supplies its own create command as the first
+  // db.step (project-owned argv, same DB-agnostic mechanism as the reset step).
+  if (cfg.db?.isolate) {
+    report.db.isolated = isolateEnvDbUrls(wt.path, cfg);
+  }
+
+  // 1b) reset guard — the db.steps may WIPE the DB the copied .env points at.
   // Refuse (advisory block) if that DATABASE_URL doesn't look like a disposable
   // test DB, so a shared/prod URL is never destroyed. DB-agnostic (marker match only).
   const guard = checkResetGuard(wt.path, cfg);
