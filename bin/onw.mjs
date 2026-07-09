@@ -230,6 +230,9 @@ async function main() {
       if (pause.trigger === "T5" && choice === "accept" && !reason) {
         while (!reason) reason = (await rl.question("T5 accept REQUIRES a reason: ")).trim();
       }
+      if (pause.trigger === "T4" && choice === "continue" && !reason) {
+        while (!reason) reason = (await rl.question("T4 continue REQUIRES a reason (what did you review, why is it benign): ")).trim();
+      }
       const answers = [];
       if (pause.trigger === "T3" && choice === "answer" && pause.data?.questions?.length) {
         for (const q of pause.data.questions) {
@@ -286,6 +289,15 @@ async function main() {
         }
         if (pause.trigger === "T5" && choice === "accept") {
           state.t5_accepted = true;
+        }
+        if (pause.trigger === "T4" && choice === "continue") {
+          // Human reviewed the tamper diff and vouches it is benign. The decision
+          // event above already records choice + reason; carry the approved paths on
+          // state so P4 resume commits the delta as an attributed reconcile
+          // checkpoint (see reconcileWorktreeOnEntry). Only reachable when the
+          // ledger chain still verified at pause time (tamperPause gated the option).
+          state.build = state.build ?? {};
+          state.build.tamper_override = { paths: pause.data?.paths ?? [], decision_seq: decision.seq };
         }
         if (pause.trigger === "T5" && choice === "bounce") {
           state.build.fix_notes.push(...(pause.details ?? []));

@@ -10,6 +10,8 @@ import { buildPrompt, loadBrief } from "../manifest.mjs";
 import { saveState } from "../context.mjs";
 import { readJson, sha256Hex, canonicalJson, ensureDir, atomicWriteFile, frameworkDrift, pinDriftError } from "../util.mjs";
 import { renderPauseReport } from "../render.mjs";
+import { verifyChain } from "../ledger.mjs";
+import { git } from "../worktree.mjs";
 
 // Any PASS claim without a run_id is a FAIL — enforced at the API level.
 export function appendVerdict(ledger, { station, subject_kind, subject_id, verdict, run_ids, confidence = null, note = "" }) {
@@ -45,16 +47,44 @@ export function pauseRun(ctx, state, { trigger, kind = null, reason, options, ev
   return { paused: true };
 }
 
+// The trust SUBSTRATE is the HMAC ledger chain. While it still verifies, a human
+// operator — authenticated via the key-gated `decide` TTY, which the agent cannot
+// run — may review the diff and vouch that a flagged change is benign, then
+// `continue`; the override is recorded as a decision + a reconcile claim, so the
+// audit trail stays honest (an auditor can later filter to every human override).
+// If the chain itself is broken the recording substrate is compromised: keep
+// abort-only (maximum friction) — you can no longer even honestly record a waiver.
 export function tamperPause(ctx, state, reason, details = []) {
+  const chain = verifyChain(ctx.paths.ledger, ctx.key);
+  const options = [{ id: "abort", label: "abort the run; investigate evidence and ledger manually" }];
+  if (chain.ok) {
+    options.unshift({
+      id: "continue",
+      label: "you reviewed the diff below and vouch it is benign — commit it as a reconcile checkpoint and continue (recorded as a human override; requires a reason)",
+    });
+  }
   return pauseRun(ctx, state, {
     trigger: "T4",
     kind: "tamper",
-    reason: `tamper-suspect: ${reason}`,
-    options: [
-      { id: "abort", label: "abort the run; investigate evidence and ledger manually" },
-    ],
+    reason: `tamper-suspect: ${reason}${chain.ok ? "" : " [LEDGER CHAIN BROKEN — abort only]"}`,
+    options,
     details,
+    data: { paths: details, chain_ok: chain.ok, diff: tamperDiff(state, details) },
   });
+}
+
+// Best-effort diff of the flagged paths in the worktree, for the pause report so
+// the human can see WHAT changed before vouching. Never throws (advisory only).
+function tamperDiff(state, paths) {
+  const wt = state.worktree?.path;
+  if (!wt || !paths?.length) return null;
+  try {
+    const stat = git(wt, "diff", "--stat", "--", ...paths);
+    const body = git(wt, "diff", "--", ...paths);
+    return `${stat}\n${body}`.slice(0, 6000);
+  } catch {
+    return null;
+  }
 }
 
 export function writeDigest(ctx, station, digest) {

@@ -32,7 +32,7 @@ import { projectSpecAndImpact } from "../project.mjs";
 import { getAdapter } from "../adapters/index.mjs";
 import { loadBrief, buildPrompt } from "../manifest.mjs";
 import { validate } from "../validate.mjs";
-import { parseTasks } from "../tasks.mjs";
+import { parseTasks, TASK_RX } from "../tasks.mjs";
 import { appendVerdict, appendWindowEvent, assertPinFresh, pauseRun, tamperPause, writeDigest, writeTrustArtifact } from "./common.mjs";
 
 export async function run(ctx, state) {
@@ -50,6 +50,13 @@ export async function run(ctx, state) {
   const tasksPath = join(wt.path, "openspec", "changes", ctx.changeId, "tasks.md");
   const test = ctx.policy.project.test;
   const quotas = ctx.policy.quotas;
+
+  // Resume-safe: restore the "worktree holds only committed checkpoints" invariant
+  // before any builder window — commit a human-approved T4 override delta, or the
+  // driver's own orphaned checkbox tick, so the next window's diff guard sees only
+  // genuine builder output (not a false T4). No-op on a clean fresh start.
+  const tasksRel = join("openspec", "changes", ctx.changeId, "tasks.md");
+  reconcileWorktreeOnEntry(ctx, state, wt, tasksRel);
 
   // ---- main loop over tasks --------------------------------------------
   for (;;) {
@@ -900,6 +907,65 @@ export function classifyCheckpoint({ ok, tag, steps, prevSteps }) {
     return { state: "progress", flippedGreen, stillFailing: failingNow };
   }
   return { state: "red", stillFailing: failingNow, reason: "no forward progress" };
+}
+
+// A resume can re-enter P4 with the driver's OWN tasks.md checkbox tick left
+// uncommitted: finishTask writes the tick (atomicWriteFile) and THEN commits
+// (commitAll) as two steps, so a kill between them orphans the tick in the
+// worktree. On the next window the path-based diff guard would flag tasks.md
+// (a protected path) as builder tamper — a false T4. Detect exactly that case:
+// the working tasks.md differs from HEAD ONLY by [ ]<->[x] toggles on task lines
+// (same id/tag/text, no lines added/removed). If so it is the driver's own edit.
+export function tasksCheckboxOnlyDiff(wtPath, relPath) {
+  let work, head;
+  try {
+    work = readFileSync(join(wtPath, relPath), "utf8");
+    head = git(wtPath, "show", `HEAD:${relPath.replaceAll("\\", "/")}`);
+  } catch {
+    return false;
+  }
+  const a = head.split(/\r?\n/);
+  const b = work.split(/\r?\n/);
+  if (a.length !== b.length) return false; // a line added/removed is NOT checkbox-only
+  let changed = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] === b[i]) continue;
+    const ma = a[i].match(TASK_RX);
+    const mb = b[i].match(TASK_RX);
+    if (!ma || !mb) return false; // a non-task line changed
+    if (ma[2] !== mb[2] || ma[3] !== mb[3] || ma[4] !== mb[4]) return false; // id/tag/text changed
+    changed += 1;
+  }
+  return changed > 0;
+}
+
+// Commit a single path in the worktree (driver-attributed), scoped by pathspec so
+// no unrelated working-tree change is swept in. Returns the new HEAD sha.
+function commitOnePath(wtPath, relPath, message) {
+  git(wtPath, "-c", "user.name=onw-driver", "-c", "user.email=onw-driver@local", "commit", "--no-verify", "-m", message, "--", relPath);
+  return git(wtPath, "rev-parse", "HEAD").trim();
+}
+
+// Restore the clean-worktree invariant on P4 (re)entry before any builder window:
+//  (1) a human T4 override (decide `continue`) — commit the whole approved delta as
+//      an attributed reconcile checkpoint, then clear the flag;
+//  (2) the driver's own orphaned tasks.md checkbox tick — commit tasks.md alone.
+// Both are recorded in the ledger so the audit trail stays honest.
+function reconcileWorktreeOnEntry(ctx, state, wt, tasksRel) {
+  if (state.build?.tamper_override) {
+    const ov = state.build.tamper_override;
+    const sha = commitAll(wt.path, `onw(p4): human-approved reconcile (decision seq ${ov.decision_seq})`);
+    ctx.ledger.append("claim", { station: "p4", kind: "tamper_override_reconcile", paths: ov.paths ?? [], decision_seq: ov.decision_seq, sha });
+    console.log(`[onw]   human-approved T4 continue → committed reconcile (${sha?.slice(0, 8) ?? "no-op"})`);
+    delete state.build.tamper_override;
+    saveState(ctx, state);
+    return;
+  }
+  if (tasksCheckboxOnlyDiff(wt.path, tasksRel)) {
+    const sha = commitOnePath(wt.path, tasksRel, "onw(p4): reconcile driver tasks.md checkbox on resume");
+    ctx.ledger.append("claim", { station: "p4", kind: "reconcile", target: tasksRel, note: "committed orphaned driver checkbox tick on resume", sha });
+    console.log(`[onw]   reconciled orphaned tasks.md checkbox tick (${sha?.slice(0, 8)})`);
+  }
 }
 
 function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {

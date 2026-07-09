@@ -33,6 +33,13 @@ export function renderPauseReport(ctx, state, pause) {
     lines.push("## Details");
     for (const d of pause.details.slice(0, 60)) lines.push(`- ${d}`);
   }
+  if (pause.data?.diff) {
+    lines.push("");
+    lines.push("## Diff — what changed in the flagged paths (review before `continue`)");
+    lines.push("```diff");
+    lines.push(String(pause.data.diff));
+    lines.push("```");
+  }
   lines.push("");
   lines.push("## Options");
   for (const opt of pause.options) lines.push(`- \`${opt.id}\` — ${opt.label}`);
