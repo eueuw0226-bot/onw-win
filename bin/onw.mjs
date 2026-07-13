@@ -16,6 +16,7 @@ import { renderStatus, renderArtifact } from "../driver/render.mjs";
 import { verifyFrameworkPin } from "../driver/stations/common.mjs";
 import { readJson, readTextOr, canonicalPath } from "../driver/util.mjs";
 import { git, removeWorktree, staleWorktreeExists } from "../driver/worktree.mjs";
+import { applyBuildQuotaRetry } from "../driver/stations/p4-build.mjs";
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -258,15 +259,13 @@ async function main() {
         state.run_status = "failed";
       } else {
         state.run_status = "running";
-        if (pause.trigger === "T1" && choice === "retry") {
-          state.build.consecutive_red = 0;
-          state.build.total_red = 0;
+        if (pause.trigger === "T1" && choice === "retry" && state.build) {
           // Option A: a hint typed at a build-quota retry is injected into the
           // builder's NEXT window — the only human→builder channel when it loops
           // red without ever reporting "blocked". (state.build still verifies.)
-          if (reason && buildQuota && state.build) {
-            state.build.pending_hints = [...(state.build.pending_hints ?? []), reason];
-          }
+          // A1: a bounce-quota retry also grants one more fix round; A3: a typed
+          // reason overrides queued auto-diagnoses. See applyBuildQuotaRetry.
+          applyBuildQuotaRetry(state.build, { kind: pause.kind, reason: buildQuota ? reason : "" });
         }
         if (pause.trigger === "T3" && choice === "answer") {
           state.answers = [...(state.answers ?? []), ...answers];

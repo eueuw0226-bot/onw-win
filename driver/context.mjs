@@ -87,6 +87,7 @@ export function newRunState(ctx, storyPath) {
       consecutive_red: 0,
       total_red: 0,
       bounces: 0,
+      bounce_grants: 0, // A1: human-authorized extra fix rounds — raises the bounce ceiling without lowering `bounces`
       fix_notes: [],
       fix_round: 0,
       pending_reds: [],
@@ -98,6 +99,7 @@ export function newRunState(ctx, storyPath) {
       approved_protected_paths: [], // B2: protected-path T2 approvals (decide)
       pending_hints: [], // human hints from a T1 build-quota retry (decide reason) → injected into the builder's next window
       last_auto_hint: null, // the auto-diagnosis tried THIS red streak (shown on T1 escalation so the human gives a different root-cause); cleared at the start of each streak
+      last_bounce_diagnosed: null, // A2: the `bounces` value already auto-diagnosed at the bounce-quota guard — dedups so re-tripping the guard does not pile up contradictory hints
     },
     baseline: { run_id: null, head_sha: null },
     p6: { merge_commit: null, final_run_id: null, archived: false, spec_index: null },

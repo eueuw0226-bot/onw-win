@@ -840,6 +840,44 @@ export function drainHints(buildState) {
   return hints;
 }
 
+// Effective P4 bounce ceiling = policy max + human-authorized grants (A1). The
+// fixLoop bounce guard and the CLI both compute it here so the arithmetic is one
+// source of truth. `bounces` itself is NEVER lowered — it still feeds the P4-tail
+// risk re-judge (prove_bounces) and metrics; a `retry` only lifts the ceiling.
+export function bounceCeiling(buildState, policy) {
+  return (policy?.quotas?.bounce_max ?? 2) + (buildState?.bounce_grants ?? 0);
+}
+
+// Apply a human `retry` on a P4 build-quota (T1) pause. Centralized (called by
+// bin/onw.mjs `decide` and the regression tests) so the mutation is one source of
+// truth. Always resets the checkpoint counters (unchanged). On a BOUNCE-quota
+// retry it additionally:
+//   A1 — grants ONE more fix round by raising the ceiling (bounce_grants += 1),
+//        WITHOUT touching `bounces`. Before this, retry left `bounces` above the
+//        ceiling, so resume re-tripped the pre-fix-window guard forever and the
+//        builder never ran a fix round (the dead loop that blocked landing).
+//   A3 — makes a typed human hint AUTHORITATIVE by REPLACING any queued auto-
+//        diagnoses (the machine guesses the human just reviewed and is correcting),
+//        so the builder follows one voice instead of 2-3 contradictory ones.
+// Checkpoint-quota keeps the old behaviour: a typed hint is appended alongside the
+// (deduped, already-tried) auto hint. `reason` is "" when the human typed nothing.
+export function applyBuildQuotaRetry(buildState, { kind, reason }) {
+  if (!buildState) return buildState;
+  buildState.consecutive_red = 0;
+  buildState.total_red = 0;
+  if (kind === "bounce-quota") buildState.bounce_grants = (buildState.bounce_grants ?? 0) + 1;
+  const hint = (reason ?? "").trim();
+  if (hint) {
+    if (kind === "bounce-quota") {
+      buildState.pending_hints = [hint]; // A3: overrides queued auto-hints
+      buildState.last_auto_hint = null;
+    } else {
+      buildState.pending_hints = [...(buildState.pending_hints ?? []), hint]; // checkpoint: append
+    }
+  }
+  return buildState;
+}
+
 // Project-conventions channel. The builder enters P4 with the build brief
 // (generic) + spec⋈impact (WHAT) + the task list — but NOTHING about the
 // project's stack-specific HOW: framework/test idioms invisible in the spec
@@ -1005,22 +1043,32 @@ function finishTask(ctx, state, wt, tasksPath, task, cp, { greenFiles }) {
 async function fixLoop(ctx, state, wt) {
   const test = ctx.policy.project.test;
   while (state.build.fix_notes.length) {
-    if (state.build.bounces > (ctx.policy.quotas.bounce_max ?? 2)) {
-      const autoHint = await runDiagnostician(ctx, state, {
-        feedback: state.build.last_feedback ?? state.build.fix_notes.join("\n---\n") ?? "repeated fix rounds failed",
-        label: `p4-diagnose-bounce-${state.build.bounces}`,
-      });
-      if (autoHint) {
-        state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+    if (state.build.bounces > bounceCeiling(state.build, ctx.policy)) {
+      // A2: diagnose ONCE per `bounces` value. This guard sits BEFORE the fix
+      // window, so re-entering it on every resume/trip (e.g. before A1, when retry
+      // did not lift the ceiling) re-ran the diagnostician and piled up 2-3
+      // contradictory auto-hints that drowned the human hint. Mirror the
+      // checkpoint path's last_auto_hint/tried dedup, keyed on the bounce count.
+      const alreadyTried = state.build.last_bounce_diagnosed === state.build.bounces;
+      let autoHint = null;
+      if (!alreadyTried) {
+        autoHint = await runDiagnostician(ctx, state, {
+          feedback: state.build.last_feedback ?? state.build.fix_notes.join("\n---\n") ?? "repeated fix rounds failed",
+          label: `p4-diagnose-bounce-${state.build.bounces}`,
+        });
+        if (autoHint) state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+        state.build.last_bounce_diagnosed = state.build.bounces; // mark tried even if null (never re-loop a failed diagnostician)
         saveState(ctx, state);
       }
       return pauseRun(ctx, state, {
         trigger: "T1",
         kind: "bounce-quota",
         reason: `bounce quota exhausted (${state.build.bounces})`,
-        details: autoHint ? ["auto-diagnosis (queued — choose retry to apply):", autoHint] : [],
+        details: autoHint
+          ? ["auto-diagnosis (queued — choose retry to apply it, or type your OWN reason to REPLACE it):", autoHint]
+          : ["choose retry to allow one more fix round; a reason you type becomes the authoritative hint" + (alreadyTried ? " (replacing the queued auto-diagnosis)" : "")],
         options: [
-          { id: "retry", label: autoHint ? "allow one more fix round — an auto-diagnosed hint is queued for the builder" : "allow one more fix round" },
+          { id: "retry", label: "retry — allow one more fix round; a typed reason becomes the authoritative hint (replacing any queued auto-diagnosis)" },
           { id: "abort", label: "abort the run" },
         ],
       });
