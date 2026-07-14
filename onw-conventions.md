@@ -33,27 +33,24 @@ testable rule — what to do and why — not general style advice.
   `within(container)` or query by `role` + exact `name`. Never assert on a broad
   `getByText` regex that can hit more than one element.
 
-- **Money-format assertions must target ONE field (a `testid`), never a whole
-  container.** Playwright's `toContainText` / `not.toContainText` matches against a
-  node's `textContent`, which concatenates every descendant's text with **no
-  separator**. So an integer amount span `NT$ 15,345` sitting next to a decimal
-  percentage span `45.6%` fuses into `NT$ 15,34545.6`, and a whole-dashboard
-  `not.toContainText(/NT\$\s*-?\d[\d,]*\.\d/)` fires a **false** "money has
-  decimals" — even though every amount is a whole number. **Do:** assert the
-  no-decimal / format rule on each money `testid` individually
-  (`getByTestId('kpi-total-income')`, `category-amount-*`, `account-balance-*`,
-  transaction-detail amounts, …), never by scanning the fused text of a parent that
-  also holds percentages/ratios. This still goes red if a real amount ever renders a
-  decimal, so it is stricter, not weaker.
+- **Scope a text / format assertion to the element that owns the value — never
+  assert over a container.** A Playwright `toContainText` / `not.toContainText`
+  (and any `textContent` / `innerText` check) matches the node's `textContent`,
+  which is every descendant's text concatenated with **no separator**. Two adjacent
+  values therefore fuse: an amount `15,345` next to a share `45.6%` reads as
+  `15,34545.6`, so a container-level `not.toContainText(/…\.\d/)` fires a **false**
+  "has a decimal" even though each value is fine on its own. **Do:** target one
+  `testid` (or role + exact name) per value —
+  `getByTestId('total-income')`, `category-amount-*`, … — never scan the fused text
+  of a parent that also holds other numbers. This is stricter, not weaker: a
+  genuinely bad value still goes red.
 
-- **"No decimals" applies to MONEY only — percentages and ratios keep their
-  decimals.** A "台幣顯示整數" (whole-TWD) requirement governs currency, not every
-  number on the page. A category share of `45.6%`, a rate, or a ratio is correct
-  with a decimal and must NOT be rounded to satisfy a money rule. Never round a
-  percentage to appease a currency assertion — fix the assertion to be per-money-
-  field (rule above) instead. (Pilot run us040-monthly-dashboard-cg4: three fix
-  rounds were burned rounding `formatShare` before we saw the amounts were already
-  integer and the red was a fused-textContent false positive.)
+- **A number-format rule applies only to the field it names, not to every number
+  on the page.** A "money shows whole units (no decimals)" requirement governs
+  currency fields; a percentage, rate, or ratio is a different kind of number and
+  keeps its decimals. Never round a percentage — or reshape any other field — to
+  make a money assertion pass: that mutilates correct output to satisfy a
+  mis-scoped test. Fix the assertion to be per-field (rule above) instead.
 
 - **Visual / responsive / viewport requirements need a vitest leg, not e2e-only.**
   In ONW2 Playwright e2e is advisory — it never gates and never counts as the
