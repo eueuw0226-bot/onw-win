@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { recordRun } from "../recorder.mjs";
 import { provision, teardown } from "../provision.mjs";
-import { readJson, writeJson, isTestFile } from "../util.mjs";
+import { readJson, writeJson, isTestFile, e2eEnabledForRun } from "../util.mjs";
 import { diffVsBase, diffShaVsBase, diffTextVsBase, cleanAdvisoryOutputs } from "../worktree.mjs";
 import { verifyChain } from "../ledger.mjs";
 import { buildPrompt, loadBrief } from "../manifest.mjs";
@@ -74,7 +74,15 @@ export async function run(ctx, state) {
   // The DB/Redis daemon stays the human's preflight job (PILOT.md §2); this
   // brings up the app's own backend/frontend + db push/seed (see provision.mjs).
   const e2e = ctx.policy.project.e2e;
-  if (e2e && e2e.enable !== false && (state.track === "M" || state.track === "L")) {
+  // P2: a per-run override (onw start --e2e/--no-e2e) wins over the policy default.
+  // The M/L-track gate is unchanged — e2e stays an M/L economic tier, so even
+  // `--e2e` never runs it on S. A `--no-e2e` skip is logged so "did it run?" is
+  // never a mystery again (this run's original confusion).
+  const e2eOn = e2eEnabledForRun(state, ctx.policy);
+  if (state.e2eOverride === false && (state.track === "M" || state.track === "L")) {
+    console.log("[onw]   p5 e2e: skipped this run (onw start --no-e2e)");
+  }
+  if (e2e && e2eOn && (state.track === "M" || state.track === "L")) {
     let handles = [];
     try {
       const prov = await provision(ctx, state, wt);

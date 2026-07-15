@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { recordRun, extractJson } from "../recorder.mjs";
-import { readJson, writeJson, atomicWriteFile, ensureDir } from "../util.mjs";
+import { readJson, writeJson, atomicWriteFile, ensureDir, e2eEnabledForRun } from "../util.mjs";
 import { git, isBuildCacheArtifact } from "../worktree.mjs";
 import { matchGlob } from "../worktree.mjs";
 import { decideTrack } from "../risk.mjs";
@@ -51,6 +51,12 @@ export async function run(ctx, state) {
     ? `proposal.md, tasks.md, specs/<capability>/spec.md deltas — S-track slim profile: do NOT create design.md`
     : `proposal.md, design.md, tasks.md, specs/<capability>/spec.md deltas`;
 
+  // P2: when e2e is OFF for THIS run, tell the planner not to author e2e coverage.
+  // Otherwise P3 plans a Playwright task, P4 writes the spec, and P5 never runs it
+  // → a committed spec that bit-rots and gives false confidence. Coverage is not
+  // lost: e2e never gates and the fast suite carries every FAIL→PASS leg anyway.
+  const e2eOffThisRun = !e2eEnabledForRun(state, ctx.policy);
+
   const { res, json, problems } = await runWindow(ctx, state, {
     station: "p3",
     label: `p3-plan-a${state.station_attempt}`,
@@ -67,6 +73,11 @@ export async function run(ctx, state) {
       `Create the OpenSpec change package at ${changeDir}/ (${packageFiles}).`,
       "Use the openspec CLI directly; the OpenSpec conventions (workspace layout, delta format, task grammar) are in your brief. Validate with: openspec validate " + ctx.changeId + " --strict --no-interactive",
       "tasks.md MUST use the task grammar from your brief, ordered test-first.",
+      ...(e2eOffThisRun
+        ? [
+            "e2e is OFF for this run: do NOT author Playwright / e2e-only tasks or specs. Cover EVERY requirement — including visual / responsive / mobile — with a jest/vitest FAIL→PASS leg in the fast suite (see the project-conventions rule on responsive tests). Writing an e2e spec that will not run only produces dead, bit-rotting test code.",
+          ]
+        : []),
       "The spec-impact-digest above is your plan basis; the full system-spec.json and impact-map.json are on disk under one-n-workflow/evidence/" + ctx.changeId + "/artifacts/ if you need a field it omits.",
       "Write ONLY under openspec/ — the driver diffs the tree afterwards.",
       "Finish with the plan-handoff JSON (your output schema).",

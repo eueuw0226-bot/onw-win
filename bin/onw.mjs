@@ -14,9 +14,9 @@ import { verifyChain } from "../driver/ledger.mjs";
 import { loadPack, runBattery, renderBattery } from "../driver/gates/index.mjs";
 import { renderStatus, renderArtifact } from "../driver/render.mjs";
 import { verifyFrameworkPin } from "../driver/stations/common.mjs";
-import { readJson, readTextOr, canonicalPath } from "../driver/util.mjs";
+import { readJson, readTextOr, canonicalPath, contextMemoryChurnOnly } from "../driver/util.mjs";
 import { git, removeWorktree, staleWorktreeExists } from "../driver/worktree.mjs";
-import { applyBuildQuotaRetry } from "../driver/stations/p4-build.mjs";
+import { applyBuildQuotaRetry, applyProveBounce } from "../driver/stations/p4-build.mjs";
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -25,7 +25,7 @@ function usage() {
   console.log(`onw — ONW2 deterministic driver (B0)
 
 usage:
-  onw start <change-id> --story <file> [--mode step]
+  onw start <change-id> --story <file> [--mode step] [--e2e | --no-e2e]
   onw status [<change-id>]
   onw decide <change-id> [--reason-file <file>]   --reason-file: read the reason/hint from a file (multi-line safe; no TTY paste)
   onw resume <change-id>
@@ -88,8 +88,22 @@ async function main() {
       }
       const dirty = git(root, "status", "--porcelain").trim();
       if (dirty) {
-        console.error("onw: working tree must be clean at start (the driver commits per station and attributes every change). Commit or stash first.");
-        console.error(dirty.split("\n").slice(0, 10).join("\n"));
+        const churn = contextMemoryChurnOnly(dirty);
+        if (churn) {
+          // ④: the tree is dirty ONLY with context-memory tool files. Guide to a
+          // one-time root fix (untrack + gitignore) instead of the per-run
+          // `--skip-worktree` band-aid. Still strict — ONW will not start dirty.
+          console.error("onw: working tree is dirty only with context-memory tool files:");
+          console.error(churn.map((p) => "    " + p).join("\n"));
+          console.error("These are local, constantly-rewritten tool files that should be gitignored + untracked (not committed).");
+          console.error("One-time root fix (do this once per clone; keeps shared config/schema/handoff tracked):");
+          console.error("  git rm --cached " + churn.join(" "));
+          console.error("  # add the local files under .context-memory/ to .gitignore (events.sqlite, state.yaml, history.md, metadata.json, *.lock, *.tmp), then commit");
+          console.error("This is cleaner than `git update-index --skip-worktree` (per-clone, per-file, and easy to forget).");
+        } else {
+          console.error("onw: working tree must be clean at start (the driver commits per station and attributes every change). Commit or stash first.");
+          console.error(dirty.split("\n").slice(0, 10).join("\n"));
+        }
         process.exit(2);
       }
       const ctx = loadCtx(root, changeId);
@@ -109,6 +123,12 @@ async function main() {
       }
       const state = newRunState(ctx, story);
       if (flag("--mode") === "step") state.mode = "step";
+      // P2: per-run e2e override for P5's advisory tier (mirrors --mode).
+      //   --no-e2e forces OFF, --e2e forces ON; absent ⇒ policy.project.e2e.enable.
+      // Read by BOTH p3-plan (don't author e2e-only tasks) and p5-prove (skip run),
+      // via e2eEnabledForRun(state, policy) in util.mjs.
+      if (argv.includes("--no-e2e")) state.e2eOverride = false;
+      else if (argv.includes("--e2e")) state.e2eOverride = true;
       saveState(ctx, state);
       console.log(`[onw] start ${changeId} (track: forced ${ctx.policy.tracks?.forced ?? "—"}, mode: ${state.mode ?? "auto"})`);
       await runLoop(ctx, state);
@@ -283,6 +303,14 @@ async function main() {
             state.track = "L";
           }
         }
+        if (pause.trigger === "T2" && choice === "approve" && reason && state.build) {
+          // ①: guidance the human types when approving the plan (L-gate) or a
+          // protected-path pause reaches the builder as an authoritative human-hint,
+          // drained into the first P4 build window. Previously the approval reason
+          // was recorded in the ledger only and the builder never saw it — same
+          // dropped-channel class as the old T5-bounce reason (now applyProveBounce).
+          state.build.pending_hints = [...(state.build.pending_hints ?? []), { source: "human", text: reason }];
+        }
         if (pause.trigger === "T3" && choice === "approve-deferrals") {
           state.p3_deferral_approved_seq = decision.seq;
         }
@@ -299,8 +327,10 @@ async function main() {
           state.build.tamper_override = { paths: pause.data?.paths ?? [], decision_seq: decision.seq };
         }
         if (pause.trigger === "T5" && choice === "bounce") {
-          state.build.fix_notes.push(...(pause.details ?? []));
-          state.build.bounces += 1;
+          // P1: pause.details (prover findings) → verified-failures, AND the human
+          // reason (e.g. a --reason-file fix plan) → pending_hints as an authoritative
+          // <human-hint>. Before this the reason never reached the builder.
+          applyProveBounce(state.build, { details: pause.details, reason });
           state.station = "p4";
           state.station_attempt = 0;
         }

@@ -300,3 +300,37 @@ export function killProcessTree(child) {
     // already exited
   }
 }
+
+// P2: resolve whether the P5 advisory e2e tier is active for THIS run. A per-run
+// override (onw start --e2e / --no-e2e → state.e2eOverride: true|false) wins over
+// the policy default (project.e2e.enable); when no flag was given (undefined) the
+// policy default stands, so a bare `onw start` behaves exactly as before. Pure —
+// the M/L-track gate is applied separately at the P5 call site (e2e is an M/L
+// economic tier), and P3 uses the negation to decide whether to author e2e tasks.
+export function e2eEnabledForRun(state, policy) {
+  const policyOn = Boolean(policy?.project?.e2e) && policy.project.e2e.enable !== false;
+  return state?.e2eOverride === undefined ? policyOn : Boolean(state.e2eOverride);
+}
+
+// ④ Preflight helper: ONW requires a clean tree at start (so it can attribute every
+// per-station change + pin the P0 tree-hash). The recurring snag is that the ONLY
+// dirt is context-memory tool files (events.sqlite / state.yaml …) that the harness
+// rewrites constantly and that were committed by mistake — so every run trips the
+// clean-tree wall and gets a per-clone `git update-index --skip-worktree` band-aid.
+// Returns the churn paths when EVERY dirty porcelain entry is under .context-memory/,
+// else null — letting the CLI print a one-time root fix (untrack + gitignore) instead
+// of the generic message. It NEVER relaxes the check (still exit 2); it only guides.
+export function contextMemoryChurnOnly(porcelain) {
+  const lines = String(porcelain ?? "")
+    .split("\n")
+    .map((l) => l.replace(/\s+$/, ""))
+    .filter(Boolean);
+  if (!lines.length) return null;
+  const paths = lines.map((l) => {
+    let p = l.slice(3).trim(); // strip the XY status + space
+    if (p.includes(" -> ")) p = p.split(" -> ")[1]; // rename: keep the destination
+    if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1); // unquote non-ASCII paths
+    return p;
+  });
+  return paths.every((p) => p.startsWith(".context-memory/")) ? paths : null;
+}

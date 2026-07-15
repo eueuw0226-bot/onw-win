@@ -18,7 +18,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { bounceCeiling, applyBuildQuotaRetry } from "../driver/stations/p4-build.mjs";
+import { bounceCeiling, applyBuildQuotaRetry, applyProveBounce } from "../driver/stations/p4-build.mjs";
 
 const POLICY = { quotas: { bounce_max: 2 } };
 
@@ -46,11 +46,14 @@ test("A3: a typed reason on a bounce-quota retry REPLACES queued auto-hints", ()
     bounce_grants: 0,
     consecutive_red: 4,
     total_red: 9,
-    pending_hints: ["auto: rework the mobile CSS", "auto: switch to Antd Row/Col"],
+    pending_hints: [
+      { source: "auto", text: "auto: rework the mobile CSS" },
+      { source: "auto", text: "auto: switch to Antd Row/Col" },
+    ],
     last_auto_hint: "auto: switch to Antd Row/Col",
   };
   applyBuildQuotaRetry(build, { kind: "bounce-quota", reason: "  FIX: formatShare → Math.round  " });
-  assert.deepEqual(build.pending_hints, ["FIX: formatShare → Math.round"], "human hint replaces the machine guesses, trimmed");
+  assert.deepEqual(build.pending_hints, [{ source: "human", text: "FIX: formatShare → Math.round" }], "human hint (tagged) replaces the machine guesses, trimmed");
   assert.equal(build.last_auto_hint, null, "stale auto hint cleared");
   assert.equal(build.consecutive_red, 0);
   assert.equal(build.total_red, 0);
@@ -58,19 +61,29 @@ test("A3: a typed reason on a bounce-quota retry REPLACES queued auto-hints", ()
 });
 
 test("a bounce-quota retry WITHOUT a reason keeps the (single, deduped) queued auto-hint", () => {
-  const build = { bounces: 3, bounce_grants: 0, consecutive_red: 3, total_red: 6, pending_hints: ["auto: the one queued diagnosis"] };
+  const queued = [{ source: "auto", text: "auto: the one queued diagnosis" }];
+  const build = { bounces: 3, bounce_grants: 0, consecutive_red: 3, total_red: 6, pending_hints: [...queued] };
   applyBuildQuotaRetry(build, { kind: "bounce-quota", reason: "" });
-  assert.deepEqual(build.pending_hints, ["auto: the one queued diagnosis"], "no reason → apply the queued auto-diagnosis as-is");
+  assert.deepEqual(build.pending_hints, queued, "no reason → apply the queued auto-diagnosis as-is");
   assert.equal(build.bounce_grants, 1, "still grants a round so the guard passes");
 });
 
 test("checkpoint-quota retry appends (does not replace) and never grants a bounce", () => {
-  const build = { bounces: 1, bounce_grants: 0, consecutive_red: 3, total_red: 10, pending_hints: ["auto: already-tried checkpoint hint"] };
+  const build = {
+    bounces: 1,
+    bounce_grants: 0,
+    consecutive_red: 3,
+    total_red: 10,
+    pending_hints: [{ source: "auto", text: "auto: already-tried checkpoint hint" }],
+  };
   applyBuildQuotaRetry(build, { kind: "checkpoint-quota", reason: "human: a different root cause" });
   assert.deepEqual(
     build.pending_hints,
-    ["auto: already-tried checkpoint hint", "human: a different root cause"],
-    "checkpoint keeps the alongside-append contract",
+    [
+      { source: "auto", text: "auto: already-tried checkpoint hint" },
+      { source: "human", text: "human: a different root cause" },
+    ],
+    "checkpoint keeps the alongside-append contract (both tagged)",
   );
   assert.equal(build.bounce_grants, 0, "checkpoint retry does not lift the bounce ceiling");
   assert.equal(build.consecutive_red, 0);
@@ -80,4 +93,36 @@ test("checkpoint-quota retry appends (does not replace) and never grants a bounc
 test("applyBuildQuotaRetry tolerates a null build state", () => {
   assert.doesNotThrow(() => applyBuildQuotaRetry(null, { kind: "bounce-quota", reason: "x" }));
   assert.equal(applyBuildQuotaRetry(undefined, { kind: "bounce-quota", reason: "x" }), undefined);
+});
+
+// --- P1: T5 (prove) bounce carries the human reason to the builder -----------
+// The pilot run us040-monthly-dashboard passed a --reason-file at a T5 bounce with
+// the concrete fix plan; it was recorded in the ledger but NEVER reached the
+// builder (the old handler pushed only pause.details). applyProveBounce now routes
+// the reason into pending_hints — the authoritative <human-hint> channel.
+
+test("applyProveBounce: details → fix_notes, human reason → pending_hints, bounces++", () => {
+  const build = { fix_notes: [], pending_hints: [], bounces: 0 };
+  applyProveBounce(build, {
+    details: ["RQ-07: pass conf=0.8 — category shown as bars, story said pie", "RQ-05: month stepper only"],
+    reason: "  Hand-roll an SVG donut; add a month picker; resolve payeeId→name.  ",
+  });
+  assert.equal(build.fix_notes.length, 2, "machine findings become verified-failures");
+  assert.deepEqual(build.pending_hints, [{ source: "human", text: "Hand-roll an SVG donut; add a month picker; resolve payeeId→name." }], "human reason → authoritative hint (tagged), trimmed");
+  assert.equal(build.bounces, 1);
+});
+
+test("applyProveBounce without a reason keeps details-only (no empty hint)", () => {
+  const build = { fix_notes: ["existing note"], pending_hints: [], bounces: 2 };
+  applyProveBounce(build, { details: ["RQ-16: detail fields incomplete"], reason: "" });
+  assert.deepEqual(build.fix_notes, ["existing note", "RQ-16: detail fields incomplete"]);
+  assert.deepEqual(build.pending_hints, [], "no reason ⇒ no phantom hint");
+  assert.equal(build.bounces, 3);
+});
+
+test("applyProveBounce tolerates a null build state and missing args", () => {
+  assert.doesNotThrow(() => applyProveBounce(null, { details: ["x"], reason: "y" }));
+  const build = { fix_notes: [], pending_hints: [], bounces: 0 };
+  assert.doesNotThrow(() => applyProveBounce(build));
+  assert.equal(build.bounces, 1, "bare call still counts the bounce");
 });

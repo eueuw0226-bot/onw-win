@@ -185,7 +185,7 @@ export async function run(ctx, state) {
       const bounced = state.build.weak_test_bounced ?? [];
       if (!bounced.includes(next.id)) {
         state.build.weak_test_bounced = [...bounced, next.id];
-        state.build.pending_hints = [...(state.build.pending_hints ?? []), weakTestLegHint(next.id)];
+        state.build.pending_hints = [...(state.build.pending_hints ?? []), { source: "human", text: weakTestLegHint(next.id) }];
         appendVerdict(ctx.ledger, {
           station: "p4",
           subject_kind: "task",
@@ -378,7 +378,7 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
   // for a Pilot/human diagnosis to reach a builder that loops red without ever
   // reporting "blocked". Drained once per window (like last_feedback).
   const hints = drainHints(state.build);
-  const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
+  const hintBlock = renderHintsBlock(hints); // ③ human-hint + auto-diagnosis, distinctly labelled
 
   // static project conventions — re-injected every window (not drained)
   const conventions = loadConventions(ctx);
@@ -428,7 +428,11 @@ async function buildWindow(ctx, state, wt, task, tasks, label) {
       ],
       sections: [
         ...(conventions ? [{ name: "project-conventions", content: `${CONVENTIONS_PREAMBLE}\n${conventions}` }] : []),
-        ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
+        ...hintSections(hints),
+        // ②: why the previous checkpoint went red. Injected on the RESUME path (below)
+        // but was dropped whenever this window started a fresh/reset session — a
+        // session reset that coincided with pending feedback lost "why it failed".
+        ...(state.build.last_feedback ? [{ name: "checkpoint-feedback", content: state.build.last_feedback }] : []),
         ...(unconsumed.length
           ? [{ name: "human-answers", content: unconsumed.map((a) => `${a.question_id}: ${a.question}\nANSWER: ${a.answer}`).join("\n\n") }]
           : []),
@@ -650,7 +654,7 @@ async function bumpRed(ctx, state, feedback) {
   if (plan === "auto") {
     const autoHint = await runDiagnostician(ctx, state, { feedback, label: `p4-diagnose-${state.build.total_red}` });
     if (autoHint) {
-      state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+      state.build.pending_hints = [...(state.build.pending_hints ?? []), { source: "auto", text: autoHint }];
       state.build.last_auto_hint = autoHint;
       saveState(ctx, state);
       console.log(`[onw]   checkpoint red — auto-diagnosed (${state.build.consecutive_red}/${maxAuto}), retrying without a human pause`);
@@ -664,7 +668,7 @@ async function bumpRed(ctx, state, feedback) {
     const tried = state.build.last_auto_hint;
     const autoHint = tried ?? (await runDiagnostician(ctx, state, { feedback, label: `p4-diagnose-${state.build.total_red}` }));
     if (autoHint && !tried) {
-      state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+      state.build.pending_hints = [...(state.build.pending_hints ?? []), { source: "auto", text: autoHint }];
       saveState(ctx, state);
     }
     return pauseRun(ctx, state, {
@@ -812,7 +816,7 @@ export function attachFailToPassPairs(rqLedger, pendingReds, greenRunId) {
 // (TTY decide), the hint is guidance not evidence, and the driver still re-runs
 // the checkpoint to verify (a wrong hint just goes red again).
 export const HINT_PREAMBLE =
-  "A human reviewer diagnosed the repeated checkpoint failure. Treat this as authoritative guidance for your next attempt (the driver still re-runs the checkpoint as evidence):";
+  "A human reviewer diagnosed this failure or story drift. Treat this as authoritative guidance for your next attempt (the driver still re-runs the checkpoint as evidence):";
 
 // 1A weak-test self-heal (L track). Queued into the builder's next window when a
 // [test] task's checkpoint was green on arrival — it produced no failing
@@ -829,7 +833,49 @@ export function weakTestLegHint(taskId) {
 }
 
 export function renderHintContent(hints) {
-  return (hints ?? []).map((h, i) => `${i + 1}. ${h}`).join("\n");
+  return (hints ?? []).map((h, i) => `${i + 1}. ${h?.text ?? h}`).join("\n");
+}
+
+// ③ A hint in pending_hints carries a source. A `human` hint (a reviewer's decide
+// reason, or a deterministic framework rule like the weak-test-leg self-heal) is
+// authoritative. An `auto` hint is a read-only diagnostician window's best-effort
+// GUESS at a repeated failure — frequently wrong (it sent the us040 builder chasing
+// a mobile-CSS red herring for rounds). So auto hints must NOT wear the "a human
+// reviewer diagnosed this" badge that inflates their authority; they render under an
+// honest, weaker preamble and ALWAYS below the human hint.
+export const AUTO_HINT_PREAMBLE =
+  "An AUTOMATED diagnosis of the repeated failure — a best-effort guess that may be wrong; the driver still re-runs the checkpoint as evidence. If it conflicts with the human hint above, follow the human hint.";
+
+// Split drained hints into authoritative (human / framework) vs advisory (auto).
+// Tolerant of legacy bare strings: an untagged hint defaults to `human` so an
+// unknown hint is never silently downgraded to "may be wrong".
+export function partitionHints(hints) {
+  const human = [];
+  const auto = [];
+  for (const h of hints ?? []) {
+    const text = h?.text ?? h;
+    if (!text) continue;
+    (h?.source === "auto" ? auto : human).push(text);
+  }
+  return { human, auto };
+}
+
+// buildPrompt sections form (fresh session): one section per non-empty source.
+export function hintSections(hints) {
+  const { human, auto } = partitionHints(hints);
+  const out = [];
+  if (human.length) out.push({ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(human)}` });
+  if (auto.length) out.push({ name: "auto-diagnosis", content: `${AUTO_HINT_PREAMBLE}\n${renderHintContent(auto)}` });
+  return out;
+}
+
+// Raw block form (resumed session): human hint first, then the auto-diagnosis.
+export function renderHintsBlock(hints) {
+  const { human, auto } = partitionHints(hints);
+  let s = "";
+  if (human.length) s += `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(human)}\n</human-hint>\n\n`;
+  if (auto.length) s += `<auto-diagnosis>\n${AUTO_HINT_PREAMBLE}\n${renderHintContent(auto)}\n</auto-diagnosis>\n\n`;
+  return s;
 }
 
 // Drain the queued hints (clears them, mirroring how last_feedback is consumed
@@ -868,13 +914,30 @@ export function applyBuildQuotaRetry(buildState, { kind, reason }) {
   if (kind === "bounce-quota") buildState.bounce_grants = (buildState.bounce_grants ?? 0) + 1;
   const hint = (reason ?? "").trim();
   if (hint) {
+    const entry = { source: "human", text: hint };
     if (kind === "bounce-quota") {
-      buildState.pending_hints = [hint]; // A3: overrides queued auto-hints
+      buildState.pending_hints = [entry]; // A3: overrides queued auto-hints
       buildState.last_auto_hint = null;
     } else {
-      buildState.pending_hints = [...(buildState.pending_hints ?? []), hint]; // checkpoint: append
+      buildState.pending_hints = [...(buildState.pending_hints ?? []), entry]; // checkpoint: append
     }
   }
+  return buildState;
+}
+
+// P1: apply a T5 (low-confidence / story-drift) bounce to build state. The
+// prover's machine findings (pause.details) become <verified-failures> for the
+// next fix window; a human `reason` — often a --reason-file carrying the Pilot's
+// concrete fix plan — becomes an authoritative <human-hint> via pending_hints,
+// the SAME human→builder channel a T1-retry uses. Before this the reason was
+// recorded in the ledger decision event but never reached the builder, so only
+// the machine findings steered the fix (the Pilot's specific guidance was lost).
+export function applyProveBounce(buildState, { details = [], reason = "" } = {}) {
+  if (!buildState) return buildState;
+  buildState.fix_notes.push(...(details ?? []));
+  const hint = (reason ?? "").trim();
+  if (hint) buildState.pending_hints = [...(buildState.pending_hints ?? []), { source: "human", text: hint }];
+  buildState.bounces = (buildState.bounces ?? 0) + 1;
   return buildState;
 }
 
@@ -1056,7 +1119,7 @@ async function fixLoop(ctx, state, wt) {
           feedback: state.build.last_feedback ?? state.build.fix_notes.join("\n---\n") ?? "repeated fix rounds failed",
           label: `p4-diagnose-bounce-${state.build.bounces}`,
         });
-        if (autoHint) state.build.pending_hints = [...(state.build.pending_hints ?? []), autoHint];
+        if (autoHint) state.build.pending_hints = [...(state.build.pending_hints ?? []), { source: "auto", text: autoHint }];
         state.build.last_bounce_diagnosed = state.build.bounces; // mark tried even if null (never re-loop a failed diagnostician)
         saveState(ctx, state);
       }
@@ -1082,7 +1145,7 @@ async function fixLoop(ctx, state, wt) {
       "Reply with the build-report JSON (task_id: \"T-FIX\").",
     ].join("\n");
     const hints = drainHints(state.build);
-    const hintBlock = hints.length ? `<human-hint>\n${HINT_PREAMBLE}\n${renderHintContent(hints)}\n</human-hint>\n\n` : "";
+    const hintBlock = renderHintsBlock(hints); // ③ human-hint + auto-diagnosis, distinctly labelled
     const conventions = loadConventions(ctx);
     const conventionsBlock = conventions ? `<project-conventions>\n${CONVENTIONS_PREAMBLE}\n${conventions}\n</project-conventions>\n\n` : "";
     const prompt = state.build.session_id
@@ -1092,7 +1155,7 @@ async function fixLoop(ctx, state, wt) {
           files: [{ label: "artifacts/system-spec.json", content: readFileSync(ctx.paths.systemSpec, "utf8") }],
           sections: [
             ...(conventions ? [{ name: "project-conventions", content: `${CONVENTIONS_PREAMBLE}\n${conventions}` }] : []),
-            ...(hints.length ? [{ name: "human-hint", content: `${HINT_PREAMBLE}\n${renderHintContent(hints)}` }] : []),
+            ...hintSections(hints),
             { name: "verified-failures", content: notes.join("\n---\n") },
           ],
           directive,
